@@ -30,4 +30,4 @@ Only the documented native-vector and authored-notation scope is supported until
 
 ## Attribution
 
-Code is Apache-2.0. Independently authored synthetic fixtures are CC BY 4.0. The DEXPI standard and included standards artifacts retain their own notices. See the detailed method documentation for primary-source references and the exact exchange profile.
+Code is Apache-2.0. Independently authored synthetic fixtures are CC0-1.0. The DEXPI standard and included standards artifacts retain their own notices. See the detailed method documentation for primary-source references and the exact exchange profile.

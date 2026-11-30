@@ -390,9 +390,11 @@ def connectivity(
     ports = {row["id"]: row for row in graph["connectors"]}
     linked = {row["id"]: row for row in graph["edges"]}
     context = review_context(graph, session=review_session)
+    aliases = {}
     for pair in graph["candidates"]:
+        edge = continuation_edge(pair, ports, "review-selection")
+        aliases[edge["id"]] = pair["id"]
         if pair["qualifies"] and _review_state(context, pair["id"]) == "accepted":
-            edge = continuation_edge(pair, ports, "review-selection")
             if edge["id"] not in linked:
                 linked[edge["id"]] = {**edge, "id": pair["id"]}
     for row in sorted(linked.values(), key=lambda row: row["id"]):
@@ -407,6 +409,14 @@ def connectivity(
         node = queue.popleft()
         for other, row in adjacency[node]:
             state = _review_state(context, row["id"])
+            alias = aliases.get(row["id"])
+            alias_state = _review_state(context, alias) if alias else "unreviewed"
+            # A candidate and its emitted continuation share evidence, but retain separate journals.
+            # A rejection on either claim blocks traversal; otherwise a current acceptance suffices.
+            if "rejected" in (state, alias_state):
+                state = "rejected"
+            elif alias_state == "accepted":
+                state = "accepted"
             enabled = state == "accepted" or (state == "unreviewed" and include_proposed and row["status"] == "proposed")
             if not enabled or row["direction"] != "forward":
                 reason = "direction-unresolved" if row["direction"] != "forward" else (

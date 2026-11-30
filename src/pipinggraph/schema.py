@@ -326,6 +326,8 @@ def _validate_inference(bundle, candidates, connectors, evidence, edges, sheets)
     if len(inferred) != sum(row["scope"] == "continuation" for row in edges.values()) or inferred.keys() != proposed.keys():
         raise ContractError("continuation-identity", "Continuation edges must correspond exactly to proposed candidates")
     for key, edge in inferred.items():
+        if edge["id"] != stable_id("continuation", proposed[key]["id"]):
+            raise ContractError("continuation-identity", "Emitted continuation must retain its canonical candidate identity")
         if edge["kind"] != "process" or edge["direction"] != "forward" or edge["status"] != "proposed" or (
             set(edge["evidence_ids"]) != set(proposed[key]["evidence_ids"])
         ):

@@ -532,22 +532,33 @@ def _projection_selection(graph, context, required_claim_ids):
     nodes_to_port = {row["node_id"]: row for row in ports.values()}
     sheets = {row["id"]: row for row in graph["sheets"]}
     chosen = {}
+    aliases = {}
+    conflicts = []
     for candidate in graph["candidates"]:
         edge = continuation_edge(candidate, ports, "review-selection")
-        if _review_state(context, candidate["id"]) == "accepted":
+        aliases[candidate["id"]] = edge["id"]
+        states = (_review_state(context, candidate["id"]), _review_state(context, edge["id"]))
+        if "accepted" in states and "rejected" in states:
+            conflicts.append("Conflicting current decisions for a candidate and its emitted continuation")
+        if states[0] == "accepted":
             chosen[candidate["id"]] = {**edge, "id": candidate["id"]}
     available = {**edges, **chosen}
     default = {
         edge_id for edge_id in available
         if _review_state(context, edge_id) != "rejected"
     }
+    # In the default projection an accepted candidate replaces its identical emitted edge.
+    # Keeping both would duplicate an endpoint, while keeping the unreviewed alias would
+    # disagree with connectivity. Explicit requested IDs retain their exact review unit.
+    for candidate_id in chosen:
+        default.discard(aliases[candidate_id])
     if required_claim_ids is not None:
         if not isinstance(required_claim_ids, (list, tuple, set)) or any(not isinstance(item, str) for item in required_claim_ids):
             raise ContractError("projection-scope", "Required claim IDs must be a bounded collection of IDs")
         if len(required_claim_ids) > 10_000:
             raise ContractError("projection-scope", "Projection selection exceeds the graph claim bound")
     requested = default if required_claim_ids is None else set(required_claim_ids)
-    selection, errors, losses = [], [], []
+    selection, errors, losses = [], list(conflicts), []
     if not requested:
         errors.append("No supported process relation was selected for the projection")
     if requested - available.keys():

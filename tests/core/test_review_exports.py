@@ -6,9 +6,9 @@ import pytest
 
 from pipinggraph.extraction import extract_documents
 from pipinggraph.exports import export_dexpi, export_graphml, export_json, import_graphml, validate_dexpi_xml
-from pipinggraph.matching import reconstruct
+from pipinggraph.matching import reconstruct, connectivity
 from pipinggraph.review import ReviewSession, apply_review, import_review_log, review_status
-from pipinggraph.schema import ContractError, digest, fingerprint
+from pipinggraph.schema import ContractError, digest, fingerprint, validate_bundle
 
 from fixtures import drawing, source_case, two_sheets
 
@@ -170,3 +170,34 @@ def test_xml_without_dtd_or_entities(parser):
             parser(blob)
     else:
         assert not parser(blob)["ok"]
+
+
+def test_reviewed_candidate_enables_existing_continuation_and_rejection_blocks():
+    sources, manifest = two_sheets()
+    graph = reconstruct(extract_documents(sources, manifest))
+    candidate = next(row for row in graph["candidates"] if row["status"] == "proposed")
+    relation = next(row for row in graph["edges"] if row["scope"] == "continuation")
+    session = ReviewSession()
+    reviewed = _record(graph, candidate["id"], sources, session)
+    trace = connectivity(reviewed, relation["source"], review_session=session)
+    assert trace["visited"] == [relation["source"], relation["target"]]
+    assert trace["edge_ids"] == [relation["id"]]
+    xml, receipt, _ = export_dexpi(reviewed, source_pdfs=sources, review_session=session)
+    assert xml is not None and receipt["status"] == "candidate"
+    # Imported assertions still do not enable traversal.
+    assert connectivity(reviewed, relation["source"])["edge_ids"] == []
+    blocked = _record(reviewed, relation["id"], sources, session, decision="rejected")
+    assert connectivity(blocked, relation["source"], review_session=session)["edge_ids"] == []
+    xml, receipt, _ = export_dexpi(blocked, source_pdfs=sources, review_session=session)
+    assert xml is None and receipt["status"] == "refused"
+
+
+def test_emitted_continuation_alias_cannot_be_renamed_to_bypass_rejection():
+    sources, manifest = two_sheets()
+    graph = reconstruct(extract_documents(sources, manifest))
+    relation = next(row for row in graph["edges"] if row["scope"] == "continuation")
+    relation["id"] = "renamed-emitted-claim"
+    with pytest.raises(ContractError, match="canonical candidate identity"):
+        validate_bundle(graph, source_pdfs=sources)
+    with pytest.raises(ContractError, match="canonical candidate identity"):
+        connectivity(graph, relation["source"], include_proposed=True)
