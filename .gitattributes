@@ -1,2 +1,3 @@
 # Published standards artifacts are pinned by byte digest, including on Windows.
+* text=auto eol=lf
 src/pipinggraph/schemas/dexpi/* -text
