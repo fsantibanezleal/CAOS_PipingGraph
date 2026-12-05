@@ -28,7 +28,7 @@ Repository = "https://github.com/fsantibanezleal/CAOS_PipingGraph"
 where = ["src"]
 
 [tool.setuptools.package-data]
-pipinggraph = ["schemas/*.json", "schemas/*.xsd", "schemas/*.md", "schemas/*.xml"]
+pipinggraph = ["schemas/*.json", "schemas/*.xsd", "schemas/*.md", "schemas/*.xml", "schemas/dexpi/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
