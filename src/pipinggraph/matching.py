@@ -7,7 +7,10 @@ from difflib import SequenceMatcher
 from itertools import combinations
 from math import hypot
 
-from .schema import ContractError, identity, micro_utility, stable_id, validate_bundle
+from .schema import (
+    ContractError, EVIDENCE_GRAPH_FLOOR_VERSION, UTILITY_FLOOR_REASON, VERSION,
+    identity, micro_utility, stable_id, validate_bundle,
+)
 
 RULE_VERSION = "reciprocal-process-v1"
 RESEARCH_RULE_VERSION = "nonreciprocal-process-research-v1"
@@ -317,14 +320,17 @@ def _utility_inputs(pairs, ports, scores, unmatched):
 def reconstruct(
     bundle: dict, *, method: str = "selective", scores: dict[str, float] | None = None,
     unmatched: float | dict[str, float] = 0.0, epsilon: float = 0.0, require_reciprocity: bool = True,
+    minimum_utility: float | None = None,
 ) -> dict:
-    """Evaluate a named continuation method over the active issue's explicit candidates."""
+    """Evaluate continuations, optionally filtering assignment support by scored pair utility."""
     if method not in ("greedy", "global", "selective") or not isinstance(require_reciprocity, bool):
         raise ContractError("method", "Expected greedy, global or selective reconstruction")
     eps = micro_utility(epsilon)
     if epsilon < 0:
         raise ContractError("epsilon", "Ambiguity tolerance must be non-negative")
+    minimum = None if minimum_utility is None else micro_utility(minimum_utility)
     result = validate_bundle(bundle)
+    result["schema_version"] = VERSION if minimum is None else EVIDENCE_GRAPH_FLOOR_VERSION
     result["edges"] = [row for row in result["edges"] if row["scope"] == "local"]
     ports = {row["id"]: row for row in result["connectors"]}
     pairs = _candidate_pairs(result)
@@ -334,6 +340,9 @@ def reconstruct(
         if row["eligible"]:
             if method == "selective" and require_reciprocity and not row["qualifies"]:
                 row["status"] = "unresolved"
+            elif minimum is not None and row["utility_micro"] < minimum:
+                row["status"] = "rejected"
+                row["reasons"].append(UTILITY_FLOOR_REASON)
             else:
                 admitted.append(row)
     gain, chosen, witnesses, components = _resolve_components(admitted, method, penalties, eps)
@@ -359,6 +368,8 @@ def reconstruct(
         ],
         "components": sorted(components, key=lambda row: row["id"]),
     }
+    if minimum is not None:
+        result["inference"]["minimum_utility_micro"] = minimum
     result["edges"].extend(
         continuation_edge(row, ports, method) for row in pairs if row["status"] == "proposed"
     )
@@ -391,7 +402,10 @@ def connectivity(
     linked = {row["id"]: row for row in graph["edges"]}
     context = review_context(graph, session=review_session)
     aliases = {}
+    floor_applied = graph["schema_version"] == EVIDENCE_GRAPH_FLOOR_VERSION
     for pair in graph["candidates"]:
+        if floor_applied and UTILITY_FLOOR_REASON in pair["reasons"]:
+            continue
         edge = continuation_edge(pair, ports, "review-selection")
         aliases[edge["id"]] = pair["id"]
         if pair["qualifies"] and _review_state(context, pair["id"]) == "accepted":

@@ -12,7 +12,8 @@ from lxml import etree
 from .matching import RESEARCH_RULE_VERSION, RULE_VERSION, _pair, continuation_edge, reconstruct
 from .review import DEXPI_PROFILE, ReviewSession, _review_state, review_context
 from .schema import (
-    ContractError, VERSION, content_hash, digest, fingerprint, json_bytes, validate_bundle, validate_contract,
+    ContractError, EVIDENCE_GRAPH_FLOOR_VERSION, UTILITY_FLOOR_REASON, UTILITY_SCALE, VERSION,
+    content_hash, digest, fingerprint, json_bytes, validate_bundle, validate_contract,
 )
 
 _XML_LIMIT = 32 * 1024 * 1024
@@ -534,7 +535,10 @@ def _projection_selection(graph, context, required_claim_ids):
     chosen = {}
     aliases = {}
     conflicts = []
+    floor_applied = graph["schema_version"] == EVIDENCE_GRAPH_FLOOR_VERSION
     for candidate in graph["candidates"]:
+        if floor_applied and UTILITY_FLOOR_REASON in candidate["reasons"]:
+            continue
         edge = continuation_edge(candidate, ports, "review-selection")
         aliases[candidate["id"]] = edge["id"]
         states = (_review_state(context, candidate["id"]), _review_state(context, edge["id"]))
@@ -640,13 +644,22 @@ def _reproduces_inference(graph):
     run = graph["inference"]
     if run is None:
         return True
-    replay = reconstruct(
-        graph, method=run["method"], epsilon=run["epsilon_micro"] / 1_000_000,
-        unmatched={row["connector_id"]: row["utility_micro"] / 1_000_000 for row in run["unmatched_utilities"]},
-        scores={row["id"]: row["utility_micro"] / 1_000_000 for row in graph["candidates"]},
-        require_reciprocity=run["rule_version"] != RESEARCH_RULE_VERSION,
+    minimum = run.get("minimum_utility_micro")
+    try:
+        replay = reconstruct(
+            graph, method=run["method"], epsilon=run["epsilon_micro"] / UTILITY_SCALE,
+            unmatched={
+                row["connector_id"]: row["utility_micro"] / UTILITY_SCALE for row in run["unmatched_utilities"]
+            },
+            scores={row["id"]: row["utility_micro"] / UTILITY_SCALE for row in graph["candidates"]},
+            require_reciprocity=run["rule_version"] != RESEARCH_RULE_VERSION,
+            minimum_utility=None if minimum is None else minimum / UTILITY_SCALE,
+        )
+    except ContractError:
+        return False
+    return replay["schema_version"] == graph["schema_version"] and all(
+        content_hash(graph[key]) == content_hash(replay[key]) for key in ("candidates", "inference")
     )
-    return all(content_hash(graph[key]) == content_hash(replay[key]) for key in ("candidates", "inference"))
 
 
 def export_dexpi(
@@ -668,8 +681,11 @@ def export_dexpi(
         errors.append("Exact source PDF bytes and native observation replay are required")
     context = review_context(graph, session=review_session)
     selection, profile_errors, losses = _projection_selection(graph, context, required_claim_ids)
-    if any(row["scope"] == "continuation" for row in selection) and not _reproduces_inference(graph):
-        profile_errors.append("Recorded continuation inference does not reproduce from its declared candidate utilities")
+    replay_required = graph["schema_version"] == EVIDENCE_GRAPH_FLOOR_VERSION or any(
+        row["scope"] == "continuation" for row in selection
+    )
+    if replay_required and not _reproduces_inference(graph):
+        profile_errors.append("Recorded continuation inference does not reproduce from its declared utilities and policy")
     items, class_errors = _item_classes(graph, selection)
     _record_losses(graph, selection, items, losses)
     profile_errors.extend(class_errors)

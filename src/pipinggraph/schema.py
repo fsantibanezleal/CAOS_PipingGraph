@@ -12,6 +12,9 @@ from math import floor, isfinite
 from jsonschema import Draft202012Validator, FormatChecker
 
 VERSION = "1.0.0"
+EVIDENCE_GRAPH_FLOOR_VERSION = "1.1.0"
+UTILITY_FLOOR_REASON = "utility-floor"
+UTILITY_SCALE = 1_000_000
 PDF_BYTES = 15 * 1024**2
 PDF_PAGES = 16
 TEXT_LIMIT = 2000
@@ -20,6 +23,8 @@ CONNECTOR_LIMIT = 128
 GRAPH_LIMIT = 10_000
 
 SCHEMAS = frozenset(("drawing-manifest", "evidence-graph", "review-log", "exchange-receipt"))
+_SCHEMA_RESOURCES = {(name, VERSION): f"{name}.schema.json" for name in SCHEMAS}
+_SCHEMA_RESOURCES["evidence-graph", EVIDENCE_GRAPH_FLOOR_VERSION] = "evidence-graph-1.1.0.schema.json"
 _COLLECTIONS = frozenset(
     ("documents", "sheets", "evidence", "nodes", "edges", "connectors", "candidates", "findings",
      "models", "components", "witnesses", "unmatched", "matched_ids", "endpoint_ids",
@@ -66,27 +71,35 @@ def stable_id(prefix: str, *parts) -> str:
     return f"{prefix}-{content_hash(parts)[:32]}"
 
 
-@lru_cache(maxsize=len(SCHEMAS))
-def _schema(name: str):
-    if name not in SCHEMAS:
-        raise ContractError("unknown-schema", f"Unknown contract {name!r}")
-    resource = files("pipinggraph").joinpath("schemas", f"{name}.schema.json")
+@lru_cache(maxsize=len(_SCHEMA_RESOURCES))
+def _schema(name: str, version: str):
+    filename = _SCHEMA_RESOURCES.get((name, version))
+    if filename is None:
+        raise ContractError("unknown-schema", f"Unknown contract {name!r} version {version!r}")
+    resource = files("pipinggraph").joinpath("schemas", filename)
     return json.loads(resource.read_text(encoding="utf-8"))
 
 
-def contract_schema(name: str) -> dict:
-    """Return an independent copy of a bundled JSON Schema."""
-    return deepcopy(_schema(name))
+def contract_schema(name: str, *, version: str = VERSION) -> dict:
+    """Return an independent copy of the bundled JSON Schema for this version."""
+    if not isinstance(version, str):
+        raise ContractError("unknown-schema", "Contract version must be a string")
+    return deepcopy(_schema(name, version))
 
 
-@lru_cache(maxsize=len(SCHEMAS))
-def _validator(name: str):
-    return Draft202012Validator(_schema(name), format_checker=FormatChecker())
+@lru_cache(maxsize=len(_SCHEMA_RESOURCES))
+def _validator(name: str, version: str):
+    return Draft202012Validator(_schema(name, version), format_checker=FormatChecker())
 
 
 def validate_contract(name: str, record) -> None:
     json_bytes(record)
-    error = next(_validator(name).iter_errors(record), None)
+    version = VERSION
+    if name == "evidence-graph" and isinstance(record, dict):
+        version = record.get("schema_version", VERSION)
+        if version not in (VERSION, EVIDENCE_GRAPH_FLOOR_VERSION):
+            raise ContractError("schema", "Unsupported evidence-graph schema_version")
+    error = next(_validator(name, version).iter_errors(record), None)
     if error is not None:
         location = ".".join(str(part) for part in error.absolute_path) or "<root>"
         raise ContractError("schema", f"{name} at {location}: {error.message[:320]}")
@@ -286,12 +299,32 @@ def _validate_entities(nodes, connectors, edges, evidence, sheets) -> None:
             raise ContractError("edge-scope", "Continuation edges must join two connector nodes on different sheets")
 
 
+def _validate_floor_disposition(row, require_reciprocity, minimum):
+    eligible = row["eligible"] and (not require_reciprocity or row["qualifies"])
+    excluded = eligible and row["utility_micro"] < minimum
+    if excluded != (UTILITY_FLOOR_REASON in row["reasons"]):
+        raise ContractError("candidate-floor", "Candidate disposition disagrees with the recorded utility floor")
+    if excluded and (
+        row["status"] != "rejected" or row["selected"] or row["component_id"] is not None
+        or row["margin_micro"] is not None
+    ):
+        raise ContractError("candidate-floor", "A pair below the utility floor cannot belong to an assignment")
+    if eligible and not excluded and row["component_id"] is None:
+        raise ContractError("candidate-floor", "An admitted pair at or above the floor requires an assignment component")
+
+
 def _validate_inference(bundle, candidates, connectors, evidence, edges, sheets) -> None:
     from .matching import RULE_VERSION, _pair
 
     candidate_pairs = set()
     proposed = {}
     inference = bundle["inference"]
+    minimum = None if inference is None else inference.get("minimum_utility_micro")
+    if minimum is not None and type(minimum) is not int:
+        raise ContractError("candidate-floor", "The utility floor must use canonical integer micro-units")
+    require_reciprocity = (
+        inference is not None and inference["method"] == "selective" and inference["rule_version"] == RULE_VERSION
+    )
     for row in candidates.values():
         a = connectors.get(row["out_id"])
         b = connectors.get(row["in_id"])
@@ -313,6 +346,8 @@ def _validate_inference(bundle, candidates, connectors, evidence, edges, sheets)
             raise ContractError("candidate-eligibility", "Candidate does not agree with witnessed direction, medium or destination")
         if row["utility_micro"] is None or row["status"] == "candidate" or (row["selected"] and not row["eligible"]):
             raise ContractError("candidate-decision", "Stored candidate requires a score and final solver disposition")
+        if minimum is not None:
+            _validate_floor_disposition(row, require_reciprocity, minimum)
         if row["status"] == "proposed":
             if not row["eligible"] or not row["selected"]:
                 raise ContractError("candidate-eligibility", "Proposed candidate must belong to the chosen matching")
@@ -445,6 +480,6 @@ def fingerprint(bundle: dict) -> str:
 
 
 def micro_utility(value: float) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value) or abs(value) > 1000:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or abs(value) > 1000 or not isfinite(value):
         raise ContractError("utility", "Utilities must be finite numbers in [-1000, 1000]")
-    return floor(value * 1_000_000 + 0.5)
+    return floor(value * UTILITY_SCALE + 0.5)
