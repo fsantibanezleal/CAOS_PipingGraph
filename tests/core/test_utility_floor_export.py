@@ -171,3 +171,52 @@ def test_tampered_floor_refuses_even_a_local_only_dexpi_projection():
     assert xml is None and receipt["status"] == "refused"
     assert receipt["checks"]["source"] == receipt["checks"]["review"] == "passed"
     assert receipt["checks"]["profile"] == "failed"
+
+
+
+def _signed_floor_case():
+    sources, manifest = two_sheets()
+    base = extract_documents(sources, manifest)
+    candidate, = candidate_pairs(base)
+    options = {"scores": {candidate["id"]: -2.0000005}, "unmatched": -2}
+    outward = next(port["node_id"] for port in base["connectors"] if port["direction"] == "out")
+    return sources, base, candidate["id"], outward, options
+
+
+@pytest.mark.parametrize("operation", ["validation", "review", "traversal"])
+def test_floor_cut_cannot_be_downgraded_to_legacy(operation):
+    sources, base, candidate_id, outward, options = _signed_floor_case()
+    cut = reconstruct(base, **options, minimum_utility=0)
+    candidate, = cut["candidates"]
+    assert candidate["reasons"] == ["utility-floor"]
+    assert candidate["status"] == "rejected" and candidate["component_id"] is None
+    downgraded = deepcopy(cut)
+    downgraded["schema_version"] = "1.0.0"
+    del downgraded["inference"]["minimum_utility_micro"]
+
+    session = ReviewSession()
+    operations = {
+        "validation": lambda: validate_bundle(downgraded, source_pdfs=sources),
+        "review": lambda: _review(downgraded, candidate_id, sources, session),
+        "traversal": lambda: connectivity(downgraded, outward, review_session=session),
+    }
+    with pytest.raises(ContractError, match="utility-floor reason requires") as error:
+        operations[operation]()
+    assert error.value.code == "candidate-floor"
+
+
+def test_coherent_no_floor_and_human_review_reason_remain_valid():
+    sources, base, candidate_id, outward, options = _signed_floor_case()
+    legacy = reconstruct(base, **options)
+    assert legacy["schema_version"] == "1.0.0"
+    candidate, = legacy["candidates"]
+    assert candidate["status"] == "proposed"
+    assert "utility-floor" not in candidate["reasons"]
+    session = ReviewSession()
+    reviewed = apply_review(
+        legacy, claim_id=candidate_id, decision="accepted", actor="Synthetic fixture reviewer",
+        reason="utility-floor", source_pdfs=sources, session=session, timestamp="2026-01-01T00:00:00Z",
+    )
+    assert review_status(reviewed, candidate_id, session=session) == "accepted"
+    assert reviewed["review"]["entries"][0]["reason"] == "utility-floor"
+    assert connectivity(reviewed, outward, review_session=session)["edge_ids"]

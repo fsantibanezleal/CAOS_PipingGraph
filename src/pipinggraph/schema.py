@@ -348,6 +348,8 @@ def _validate_inference(bundle, candidates, connectors, evidence, edges, sheets)
             raise ContractError("candidate-decision", "Stored candidate requires a score and final solver disposition")
         if minimum is not None:
             _validate_floor_disposition(row, require_reciprocity, minimum)
+        elif UTILITY_FLOOR_REASON in row["reasons"]:
+            raise ContractError("candidate-floor", "The utility-floor reason requires a 1.1.0 floor policy")
         if row["status"] == "proposed":
             if not row["eligible"] or not row["selected"]:
                 raise ContractError("candidate-eligibility", "Proposed candidate must belong to the chosen matching")
