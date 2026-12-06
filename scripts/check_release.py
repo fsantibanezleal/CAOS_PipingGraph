@@ -8,6 +8,8 @@ import configparser
 import csv
 from dataclasses import dataclass
 from email import message_from_bytes, policy
+from email.errors import HeaderParseError
+from email.headerregistry import Address
 from hashlib import file_digest, sha256
 from importlib import metadata, resources
 from io import StringIO
@@ -31,13 +33,18 @@ DISPLAY_VERSION = r"(?:0|[1-9][0-9]*)\.[0-9]{2}\.[0-9]{3}"
 DEXPI = "schemas/dexpi"
 DEXPI_ASSETS = ("DEXPI_XML_Schema.xsd", "Builtin.xml", "Core.xml", "Plant.xml")
 WHEEL_DIST_INFO = ("METADATA", "WHEEL", "RECORD", "entry_points.txt", "top_level.txt", "licenses/LICENSE")
-SDIST_ROOT_FILES = ("LICENSE", "README.md", "pyproject.toml")
+SDIST_ROOT_FILES = ("CITATION.cff", "LICENSE", "MANIFEST.in", "README.md", "pyproject.toml")
 SDIST_EGG_INFO = ("PKG-INFO", "SOURCES.txt", "dependency_links.txt", "entry_points.txt", "requires.txt",
                   "top_level.txt")
 NORMALIZED_NAME = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 RELEASE_NUMBER = r"(?:0|[1-9][0-9]*)"
 EXACT_DEPENDENCY = re.compile(rf"({NORMALIZED_NAME})=={RELEASE_NUMBER}(?:\.{RELEASE_NUMBER})*")
 PYTHON_BOUND = re.compile(rf">={RELEASE_NUMBER}\.{RELEASE_NUMBER}(?:\.{RELEASE_NUMBER})?")
+LICENSE_EXPRESSION = "Apache-2.0 AND CC-BY-4.0"
+CLASSIFIERS = {"Programming Language :: Python :: 3", "Programming Language :: Python :: 3.12",
+               "Topic :: Scientific/Engineering"}
+PROJECT_FIELDS = {"name", "version", "description", "readme", "requires-python", "license", "authors",
+                  "classifiers", "dependencies", "optional-dependencies", "scripts", "urls"}
 
 
 class AdmissionError(ValueError):
@@ -49,6 +56,13 @@ class DependencyProfile:
     requires_python: str
     core: tuple[str, ...]
     extras: dict[str, tuple[str, ...]]
+
+
+@dataclass(frozen=True)
+class MetadataProfile:
+    dependencies: DependencyProfile
+    headers: dict[str, list[str]]
+    readme: bytes
 
 
 def require(condition, message):
@@ -97,6 +111,64 @@ def dependency_profile(project):
     return DependencyProfile(python, core, extras)
 
 
+def text_newlines(raw, label):
+    normalized = raw.replace(b"\r\n", b"\n")
+    require(b"\r" not in normalized, f"{label} contains a bare carriage return")
+    normalized.decode("utf-8")
+    return normalized
+
+
+def header_text(value):
+    return isinstance(value, str) and bool(value) and value == value.strip() and value.isprintable()
+
+
+def metadata_profile(repo, display):
+    project = release_project(repo)
+    dependencies = dependency_profile(project)
+    require(project.keys() == PROJECT_FIELDS, "unsupported or missing static project metadata fields")
+    require(project["license"] == LICENSE_EXPRESSION, "project license must cover source and bundled DEXPI assets")
+    require(project["readme"] == "README.md", "project readme must be the canonical Markdown README.md")
+    require(header_text(project["description"]), "project description must be a nonempty header line")
+    classifiers = project["classifiers"]
+    require(isinstance(classifiers, list) and all(isinstance(value, str) for value in classifiers)
+            and len(classifiers) == len(CLASSIFIERS) and set(classifiers) == CLASSIFIERS,
+            "project classifiers differ from the reviewed Python and scientific profile")
+
+    authors = project["authors"]
+    require(isinstance(authors, list) and len(authors) == 1 and isinstance(authors[0], dict)
+            and authors[0].keys() == {"name", "email"} and all(header_text(value) for value in authors[0].values()),
+            "project must declare one static author name and email")
+    try:
+        author = Address(display_name=authors[0]["name"], addr_spec=authors[0]["email"])
+    except (HeaderParseError, ValueError) as exc:
+        raise AdmissionError("project author must have a valid email address") from exc
+    require(bool(author.domain), "project author must have an email address with a domain")
+
+    repository = f"https://github.com/{REPOSITORY}"
+    urls = project["urls"]
+    require(urls == {"Repository": repository, "Documentation": f"{repository}/tree/v{display}/docs",
+                     "Issues": f"{repository}/issues", "Releases": f"{repository}/releases"},
+            "project URLs must identify the reviewed repository and its versioned documentation")
+    readme = text_newlines((repo / "README.md").read_bytes(), "README.md")
+    require(bool(readme.strip()), "README.md is empty")
+    manifest = text_newlines((repo / "MANIFEST.in").read_bytes(), "MANIFEST.in")
+    require(manifest == b"include CITATION.cff\n", "MANIFEST.in must include exactly CITATION.cff")
+    require(bool(text_newlines((repo / "CITATION.cff").read_bytes(), "CITATION.cff").strip()),
+            "CITATION.cff is empty")
+    headers = {
+        "Metadata-Version": ["2.4"],
+        "Summary": [project["description"]],
+        "Author-email": [str(author)],
+        "License-Expression": [project["license"]],
+        "License-File": ["LICENSE"],
+        "Classifier": classifiers,
+        "Project-URL": [f"{label}, {url}" for label, url in urls.items()],
+        "Description-Content-Type": ["text/markdown"],
+        "Dynamic": ["license-file"],
+    }
+    return MetadataProfile(dependencies, headers, readme)
+
+
 def release_versions(repo):
     display = (repo / "VERSION").read_text(encoding="ascii").strip()
     require(re.fullmatch(DISPLAY_VERSION, display), "VERSION must have display format X.XX.XXX")
@@ -104,7 +176,7 @@ def release_versions(repo):
     project = release_project(repo)
     require(project.get("name") == PROJECT, f"project name must be {PROJECT}")
     require(project.get("version") == normalized, "project version does not match normalized VERSION")
-    require(project.get("scripts", {}).get(PROJECT) == ENTRY_POINT, "project console entry point differs")
+    require(project.get("scripts") == {PROJECT: ENTRY_POINT}, "project console entry point differs")
     module = ast.parse((repo / "src" / PROJECT / "__init__.py").read_bytes())
     assignments = [
         node.value for node in module.body
@@ -132,7 +204,7 @@ def check_source(repo, event, ref, sha):
             and release.get("draft") is False and release.get("prerelease") is False,
             "expected a stable published release")
     display, _ = release_versions(repo)
-    dependency_profile(release_project(repo))
+    metadata_profile(repo, display)
     tag = f"v{display}"
     require(release.get("tag_name") == tag, "release tag does not match padded VERSION")
     require(ref == f"refs/tags/{tag}", "event ref is not the exact release tag ref")
@@ -173,26 +245,41 @@ def check_package_data(read, package_prefix, sources):
                 f"bundled {relative} bytes differ from the checkout")
 
 
-def check_metadata(raw, version, dependencies, label):
-    message = message_from_bytes(raw, policy=policy.compat32)
-    require(not message.defects, f"{label} contains malformed headers")
-    require(message.get_all("Name") == [PROJECT] and message.get_all("Version") == [version],
+def check_metadata(raw, version, profile, label):
+    normalized = text_newlines(raw, label)
+    message = message_from_bytes(normalized, policy=policy.default)
+    require(message.get_unixfrom() is None, f"{label} must not contain a Unix envelope")
+    require(not message.defects and not any(header.defects for _, header in message.items()),
+            f"{label} contains malformed headers")
+    # Email's semantic headers decode encoded words. Bind the literal Core Metadata
+    # profile on disk as well, after only RFC line unfolding.
+    raw_values = {}
+    for field, value in message.raw_items():
+        unfolded = re.sub(r"\n(?=[ \t])", "", value)
+        raw_values.setdefault(field.lower(), []).append(unfolded)
+    require(message.get_all("Name") == [PROJECT] and raw_values.get("name") == [PROJECT]
+            and message.get_all("Version") == [version] and raw_values.get("version") == [version],
             f"{label} has the wrong distribution name or version")
-    require(not any(str(field).strip().lower() in {"requires-dist", "requires-python", "provides-extra"}
-                    for field in message.get_all("Dynamic", [])),
-            f"{label} Dynamic declares a dependency field")
+    dependencies = profile.dependencies
     expected_requires = [
         *dependencies.core,
         *(f'{item}; extra == "{group}"' for group, items in dependencies.extras.items() for item in items),
     ]
     expected = {
+        **profile.headers,
         "Requires-Python": [dependencies.requires_python],
         "Provides-Extra": tuple(dependencies.extras),
         "Requires-Dist": expected_requires,
     }
     for field, values in expected.items():
-        require(Counter(message.get_all(field, [])) == Counter(values),
-                f"{label} {field} differs from static pyproject.toml declarations")
+        expected_values = Counter(values)
+        error = f"{label} {field} differs from static pyproject.toml declarations"
+        require(Counter(map(str, message.get_all(field, []))) == expected_values, error)
+        require(Counter(raw_values.get(field.lower(), [])) == expected_values, error)
+    allowed = {field.lower() for field in expected} | {"name", "version"}
+    require(all(field.lower() in allowed for field in message.keys()), f"{label} has unsupported headers")
+    require(message.get_payload(decode=True) == profile.readme, f"{label} README description differs from the checkout")
+    return normalized
 
 
 def check_egg_requirements(raw, dependencies):
@@ -252,7 +339,7 @@ def expected_wheel_generator(repo):
     return f"setuptools ({match[1]})"
 
 
-def check_wheel(path, root, version, repo, sources, dependencies):
+def check_wheel(path, root, version, repo, sources, profile):
     with zipfile.ZipFile(path) as wheel:
         info = f"{root}.dist-info"
         expected = {f"{PROJECT}/{name}" for name in sources}
@@ -264,13 +351,13 @@ def check_wheel(path, root, version, repo, sources, dependencies):
             require(mode in (0, stat.S_IFREG) and not (member.external_attr & 0x10) and not member.is_dir(),
                     f"non-regular wheel member {member.orig_filename!r}")
             require(not member.flag_bits & 1, f"encrypted wheel member {member.orig_filename!r}")
-        check_metadata(wheel.read(f"{info}/METADATA"), version, dependencies, "wheel metadata")
-        tags = message_from_bytes(wheel.read(f"{info}/WHEEL"), policy=policy.default)
-        require(tags.get_all("Generator") == [expected_wheel_generator(repo)],
-                "wheel generator does not match the pinned build backend")
-        require(tags.get_all("Wheel-Version") == ["1.0"] and tags.get_all("Tag") == ["py3-none-any"]
-                and tags.get_all("Root-Is-Purelib") == ["true"],
-                "wheel metadata must describe a universal pure-Python distribution")
+        check_metadata(wheel.read(f"{info}/METADATA"), version, profile, "wheel metadata")
+        wheel_profile = (
+            f"Wheel-Version: 1.0\nGenerator: {expected_wheel_generator(repo)}\n"
+            "Root-Is-Purelib: true\nTag: py3-none-any\n\n"
+        ).encode("ascii")
+        require(text_newlines(wheel.read(f"{info}/WHEEL"), "WHEEL metadata") == wheel_profile,
+                "WHEEL metadata or wheel generator differs from the pinned universal wheel profile")
         check_ini(wheel.read(f"{info}/entry_points.txt"), "console_scripts", {PROJECT: ENTRY_POINT},
                   "wheel entry points")
         require(wheel.read(f"{info}/top_level.txt").decode("ascii").splitlines() == [PROJECT],
@@ -281,7 +368,7 @@ def check_wheel(path, root, version, repo, sources, dependencies):
         check_wheel_record(wheel, f"{info}/RECORD", expected)
 
 
-def check_sdist(path, root, version, repo, sources, dependencies):
+def check_sdist(path, root, version, repo, sources, profile):
     with tarfile.open(path, "r:gz") as sdist:
         egg_info = f"src/{PROJECT}.egg-info"
         manifest_files = set(SDIST_ROOT_FILES)
@@ -303,9 +390,9 @@ def check_sdist(path, root, version, repo, sources, dependencies):
             with sdist.extractfile(f"{root}/{name}") as stream:
                 return stream.read()
 
-        package_metadata = read("PKG-INFO")
-        check_metadata(package_metadata, version, dependencies, "sdist metadata")
-        require(read(f"{egg_info}/PKG-INFO") == package_metadata, "sdist generated metadata differs from PKG-INFO")
+        package_metadata = check_metadata(read("PKG-INFO"), version, profile, "sdist metadata")
+        generated_metadata = check_metadata(read(f"{egg_info}/PKG-INFO"), version, profile, "sdist egg-info metadata")
+        require(generated_metadata == package_metadata, "sdist generated metadata differs from PKG-INFO")
         for name in SDIST_ROOT_FILES:
             require(read(name) == (repo / name).read_bytes(), f"sdist {name} differs from the checkout")
         check_ini(read("setup.cfg"), "egg_info", {"tag_build": "", "tag_date": "0"}, "sdist setup.cfg")
@@ -316,7 +403,7 @@ def check_sdist(path, root, version, repo, sources, dependencies):
         require(read(f"{egg_info}/top_level.txt").decode("ascii").splitlines() == [PROJECT],
                 "sdist top-level package differs")
         require(not read(f"{egg_info}/dependency_links.txt").strip(), "sdist dependency links must be empty")
-        check_egg_requirements(read(f"{egg_info}/requires.txt"), dependencies)
+        check_egg_requirements(read(f"{egg_info}/requires.txt"), profile.dependencies)
         check_package_data(read, f"src/{PROJECT}", sources)
 
 
@@ -326,7 +413,7 @@ def sha256_file(path):
 
 
 def check_artifacts(repo, dist):
-    _, version = release_versions(repo)
+    display, version = release_versions(repo)
     prefix = f"{PROJECT}-{version}"
     wheel = dist / f"{prefix}-py3-none-any.whl"
     sdist = dist / f"{prefix}.tar.gz"
@@ -334,9 +421,9 @@ def check_artifacts(repo, dist):
             and all(path.is_file() and not path.is_symlink() for path in (wheel, sdist)),
             f"expected exactly one wheel and one sdist for {PROJECT} {version}")
     sources = package_files(repo / "src" / PROJECT)
-    dependencies = dependency_profile(release_project(repo))
-    check_wheel(wheel, prefix, version, repo, sources, dependencies)
-    check_sdist(sdist, prefix, version, repo, sources, dependencies)
+    profile = metadata_profile(repo, display)
+    check_wheel(wheel, prefix, version, repo, sources, profile)
+    check_sdist(sdist, prefix, version, repo, sources, profile)
     for path in (wheel, sdist):
         print(f"{sha256_file(path)}  {path.name}")
 
@@ -348,10 +435,11 @@ def check_installed(repo, artifact):
             and not Path.cwd().resolve().is_relative_to(repo),
             "installed check requires isolated Python in a fresh virtual environment outside the checkout")
     installed = metadata.distribution(PROJECT)
-    installed_metadata = installed.read_text("METADATA")
-    require(installed_metadata is not None, "installed distribution metadata is missing")
-    check_metadata(installed_metadata.encode("utf-8"), version,
-                   dependency_profile(release_project(repo)), "installed metadata")
+    metadata_path = f"{PROJECT}-{version}.dist-info/METADATA"
+    entries = [file for file in installed.files or () if file.as_posix() == metadata_path]
+    require(len(entries) == 1, "installed distribution metadata is missing or duplicated in RECORD")
+    check_metadata(installed.locate_file(entries[0]).read_bytes(), version,
+                   metadata_profile(repo, display), "installed metadata")
     import pipinggraph
     from pipinggraph.exports import validate_dexpi_xml
 

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.02.001] - 2026-12-06
+
+This date records the candidate changes. Publication is recorded on the repository release page.
+
+### Fixed
+
+- Record Apache-2.0 and CC BY 4.0 in distribution metadata and document the scope of each license.
+- Verify the source-bound package description, authors, links and classifiers in each archive and installation.
+- Add software citation metadata and distinguish first-release preparation from registry availability.
+
 ## [0.02.000] - 2026-12-05
 
 ### Added

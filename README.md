@@ -6,7 +6,9 @@ The output is a candidate interpretation for engineering documentation review. A
 
 ## Installation
 
-Python 3.12 or later is required. This private development candidate is not published on PyPI. From a source checkout, build an installable wheel with `python -m build` and install that wheel with the `pdf`, `science`, or `exchange` extra needed for the selected workflow. The separate TracePID application consumes the library rather than copying its algorithms.
+The package requires Python 3.12 or later. Python 3.12 is the tested baseline. From a source checkout, run `python -m pip install .` in an isolated environment. Select `.[pdf]` for extraction, `.[exchange]` for DEXPI validation, or `.[science]` for synthetic fixtures and experiments.
+
+Once distribution version `0.2.1` is available on PyPI, install it with `python -m pip install "pipinggraph[pdf,exchange]==0.2.1"`. Run `pipinggraph --version` to check the display version (`pipinggraph 0.02.001`). See the [repository releases](https://github.com/fsantibanezleal/CAOS_PipingGraph/releases) for release records.
 
 ## Areas
 
@@ -18,9 +20,9 @@ Python 3.12 or later is required. This private development candidate is not publ
 | Exchange | Review JSON and GraphML, plus a separately gated native DEXPI candidate profile |
 | Scientific evidence | Authored PDF fixtures, independent labels, two portable learned scorers and grouped comparisons |
 | Contracts | JSON Schema files included in the wheel; validators reject invalid input |
-| Documentation | [Core](docs/core/) and [scientific methods](docs/science/) |
+| Documentation | [Core](https://github.com/fsantibanezleal/CAOS_PipingGraph/tree/v0.02.001/docs/core) and [scientific methods](https://github.com/fsantibanezleal/CAOS_PipingGraph/tree/v0.02.001/docs/science) |
 | Tests | Adverse-input, independent matching oracle, source identity, extraction and scientific protocol tests |
-| Publishing | Public package publication is not configured or claimed for this private candidate |
+| Publishing | [Build admission and release verification](https://github.com/fsantibanezleal/CAOS_PipingGraph/blob/v0.02.001/docs/publishing.md) |
 
 ## Reproducibility and limitations
 
@@ -30,4 +32,4 @@ Only the documented native-vector and authored-notation scope is supported until
 
 ## Attribution
 
-Code is Apache-2.0. Independently authored synthetic fixtures are CC0-1.0. The DEXPI standard and included standards artifacts retain their own notices. See the detailed method documentation for primary-source references and the exact exchange profile.
+The source code and synthetic-fixture generator are [Apache-2.0](https://github.com/fsantibanezleal/CAOS_PipingGraph/blob/v0.02.001/LICENSE). The CC0-1.0 designation applies to independently authored fixture outputs produced by the generator. The bundled, unmodified DEXPI 2.0.1 schema and model files are by the DEXPI Initiative and are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Their [source and attribution notice](https://github.com/fsantibanezleal/CAOS_PipingGraph/blob/v0.02.001/src/pipinggraph/schemas/dexpi/SOURCE.md) lists the files, upstream references and digests.
