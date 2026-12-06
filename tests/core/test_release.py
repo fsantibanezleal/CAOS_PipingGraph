@@ -25,6 +25,29 @@ DIST_ROOT = "pipinggraph-12.4.7"
 ENTRY_POINTS = "[console_scripts]\npipinggraph = pipinggraph.cli:main\n"
 SETUP_CFG = "[egg_info]\ntag_build = \ntag_date = 0\n"
 SETUPTOOLS = "84.2.1"
+REPOSITORY_URL = "https://github.com/fsantibanezleal/CAOS_PipingGraph"
+README = "# Synthetic readme\n\nUTF-8 résumé.\n"
+CLASSIFIERS = ("Programming Language :: Python :: 3", "Programming Language :: Python :: 3.12",
+               "Topic :: Scientific/Engineering")
+PROJECT_DESCRIPTION = (
+    'description = "Synthetic release fixture"\nreadme = "README.md"\n'
+    'license = "Apache-2.0 AND CC-BY-4.0"\n'
+    'authors = [{name = "Release fixture", email = "fixture@example.invalid"}]\n'
+    f'classifiers = {json.dumps(CLASSIFIERS)}\n'
+)
+PROJECT_URLS = {
+    "Repository": REPOSITORY_URL,
+    "Documentation": f"{REPOSITORY_URL}/tree/v{DISPLAY}/docs",
+    "Issues": f"{REPOSITORY_URL}/issues",
+    "Releases": f"{REPOSITORY_URL}/releases",
+}
+PUBLIC_HEADERS = (
+    "Summary: Synthetic release fixture\nAuthor-email: Release fixture <fixture@example.invalid>\n"
+    "License-Expression: Apache-2.0 AND CC-BY-4.0\nLicense-File: LICENSE\n"
+    "Dynamic: license-file\nDescription-Content-Type: text/markdown\n"
+    + "".join(f"Classifier: {value}\n" for value in CLASSIFIERS)
+    + "".join(f"Project-URL: {key}, {value}\n" for key, value in PROJECT_URLS.items())
+)
 PROJECT_DEPENDENCIES = (
     'requires-python = ">=3.12"\n'
     'dependencies = ["engine-fixture==1.2.3"]\n'
@@ -76,13 +99,16 @@ def repo(tmp_path):
     (source / "pyproject.toml").write_text(
         f'[build-system]\nrequires = ["setuptools=={SETUPTOOLS}"]\nbuild-backend = "setuptools.build_meta"\n'
         f'[project]\nname = "pipinggraph"\nversion = "{NORMALIZED}"\n'
-        + PROJECT_DEPENDENCIES +
-        '[project.scripts]\npipinggraph = "pipinggraph.cli:main"\n',
+        + PROJECT_DESCRIPTION + PROJECT_DEPENDENCIES +
+        '[project.scripts]\npipinggraph = "pipinggraph.cli:main"\n[project.urls]\n'
+        + "".join(f'{key} = "{url}"\n' for key, url in PROJECT_URLS.items()),
         encoding="utf-8",
     )
     (source / "CHANGELOG.md").write_text(f"## [{DISPLAY}] - 2026-12-05\n", encoding="utf-8")
     (source / "LICENSE").write_text("synthetic test license\n", encoding="utf-8")
-    (source / "README.md").write_text("# Synthetic readme\n", encoding="utf-8")
+    (source / "README.md").write_bytes(README.encode("utf-8"))
+    (source / "CITATION.cff").write_text('cff-version: "1.2.0"\n', encoding="utf-8")
+    (source / "MANIFEST.in").write_bytes(b"include CITATION.cff\n")
     (package / SCHEMA_OLD).write_text('{"title":"legacy fixture"}\n', encoding="utf-8")
     (package / SCHEMA_NEW).write_text('{"title":"optional floor fixture"}\n', encoding="utf-8")
     notice = []
@@ -91,21 +117,21 @@ def repo(tmp_path):
         (package / DEXPI / name).write_bytes(content)
         notice.append(f"| {name} | source | {sha256(content).hexdigest()} |\n")
     (package / DEXPI / "SOURCE.md").write_text("".join(notice), encoding="utf-8")
-    git(source, "init", "-q", "-b", "main")
-    git(source, "config", "user.name", "Release guard fixture")
-    git(source, "config", "user.email", "fixture@example.invalid")
-    git(source, "config", "commit.gpgsign", "false")
-    git(source, "config", "tag.gpgSign", "false")
-    git(source, "add", ".")
-    git(source, "commit", "-qm", "Stable package metadata")
-    main = git(source, "rev-parse", "HEAD")
-    git(source, "update-ref", "refs/remotes/origin/main", main)
-    git(source, "tag", "-a", TAG, "-m", "Fixture annotated release")
     return source
 
 
 @pytest.fixture
 def event(repo):
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Release guard fixture")
+    git(repo, "config", "user.email", "fixture@example.invalid")
+    git(repo, "config", "commit.gpgsign", "false")
+    git(repo, "config", "tag.gpgSign", "false")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "Stable package metadata")
+    main = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-ref", "refs/remotes/origin/main", main)
+    git(repo, "tag", "-a", TAG, "-m", "Fixture annotated release")
     path = repo.parent / "release.json"
     path.write_text(json.dumps({
         "action": "published",
@@ -196,16 +222,25 @@ def make_distributions(repo, directory, *, wheel_edition=NORMALIZED, corrupt_sdi
                        omit_new_schema=False, corrupt_wheel_source=False,
                        entry_points=ENTRY_POINTS, setup_cfg=SETUP_CFG,
                        generator=SETUPTOOLS, extra_manifest_entry=None, wheel_headers=DEPENDENCY_HEADERS,
-                       sdist_headers=DEPENDENCY_HEADERS, egg_requirements=EGG_REQUIREMENTS):
+                       sdist_headers=DEPENDENCY_HEADERS, egg_requirements=EGG_REQUIREMENTS,
+                       wheel_edit=lambda value: value, sdist_edit=lambda value: value,
+                       egg_metadata_edit=lambda value: value, metadata_newline="\n", citation=True,
+                       citation_edit=lambda value: value):
     directory.mkdir()
     dist_info = f"{DIST_ROOT}.dist-info"
-    wheel_metadata = f"Metadata-Version: 2.4\nName: pipinggraph\nVersion: {wheel_edition}\n{wheel_headers}\n"
-    sdist_metadata = f"Metadata-Version: 2.4\nName: pipinggraph\nVersion: {NORMALIZED}\n{sdist_headers}\n"
+    def release_metadata(version, headers):
+        return f"Metadata-Version: 2.4\nName: pipinggraph\nVersion: {version}\n{PUBLIC_HEADERS}{headers}\n{README}"
+
+    def encode_metadata(text):
+        return text.replace("\n", metadata_newline).encode("utf-8")
+
+    wheel_metadata = wheel_edit(release_metadata(wheel_edition, wheel_headers))
+    sdist_metadata = sdist_edit(release_metadata(NORMALIZED, sdist_headers))
     package = repo / "src" / "pipinggraph"
     sources = [Path("__init__.py"), Path("cli.py"), SCHEMA_OLD, SCHEMA_NEW]
     sources.extend(Path(DEXPI + name) for name in (*DEXPI_ASSETS, "SOURCE.md"))
     wheel_files = {
-        f"{dist_info}/METADATA": wheel_metadata.encode(),
+        f"{dist_info}/METADATA": encode_metadata(wheel_metadata),
         f"{dist_info}/WHEEL": (
             f"Wheel-Version: 1.0\nGenerator: setuptools ({generator})\n"
             "Root-Is-Purelib: true\nTag: py3-none-any\n"
@@ -237,12 +272,16 @@ def make_distributions(repo, directory, *, wheel_edition=NORMALIZED, corrupt_sdi
         archive.addfile(record, BytesIO(data))
 
     with tarfile.open(directory / SDIST, "w:gz") as sdist:
-        tar_write(sdist, "PKG-INFO", sdist_metadata.encode())
-        for member in ("pyproject.toml", "LICENSE", "README.md"):
-            tar_write(sdist, member, (repo / member).read_bytes())
+        tar_write(sdist, "PKG-INFO", encode_metadata(sdist_metadata))
+        root_members = ["pyproject.toml", "LICENSE", "MANIFEST.in", "README.md"]
+        if citation:
+            root_members.append("CITATION.cff")
+        for member in root_members:
+            data = (repo / member).read_bytes()
+            tar_write(sdist, member, citation_edit(data) if member == "CITATION.cff" else data)
         tar_write(sdist, "setup.cfg", setup_cfg.encode())
         generated = {
-            "PKG-INFO": sdist_metadata.encode(),
+            "PKG-INFO": encode_metadata(egg_metadata_edit(sdist_metadata)),
             "SOURCES.txt": b"",
             "dependency_links.txt": b"\n",
             "entry_points.txt": ENTRY_POINTS.encode(),
@@ -250,7 +289,7 @@ def make_distributions(repo, directory, *, wheel_edition=NORMALIZED, corrupt_sdi
             "top_level.txt": b"pipinggraph\n",
         }
         manifest_paths = [
-            "LICENSE", "README.md", "pyproject.toml",
+            *root_members,
             *(f"src/pipinggraph.egg-info/{member}" for member in generated),
             *(f"src/pipinggraph/{source.as_posix()}" for source in sources),
         ]
@@ -458,6 +497,52 @@ def test_refuses_dependency_metadata_drift(repo, archive, original, replacement,
     require_refusal(guard(repo, "artifacts", "--dist", str(directory)), f"{archive} metadata {field}")
 
 
+@pytest.mark.parametrize("edit", ["wheel_edit", "sdist_edit", "egg_metadata_edit"])
+@pytest.mark.parametrize(("original", "replacement", "field"), [
+    ("Apache-2.0 AND CC-BY-4.0", "Apache-2.0", "License-Expression"),
+    ("License-File: LICENSE\n", "", "License-File"),
+    ("Author-email: Release fixture", "Author-email: Different author", "Author-email"),
+    ("Author-email: Release fixture <fixture@example.invalid>\n", "", "Author-email"),
+    ("Description-Content-Type: text/markdown\n",
+     "Description-Content-Type: text/markdown\nDescription-Content-Type: text/markdown\n", "Description-Content-Type"),
+    ("Classifier: Programming Language :: Python :: 3.12", "Classifier: Programming Language :: Python :: 3.13", "Classifier"),
+    ("/issues\n", "/pulls\n", "Project-URL"),
+    ("Summary: Synthetic release fixture", "Summary: release fixture", "Summary"),
+    ("UTF-8 résumé.\n", "UTF-8 résumé. \n", "README"),
+])
+def test_refuses_public_metadata_drift(repo, edit, original, replacement, field):
+    directory = repo.parent / "dist"
+    make_distributions(repo, directory, **{edit: lambda value: value.replace(original, replacement, 1)})
+    require_refusal(guard(repo, "artifacts", "--dist", str(directory)), field)
+
+
+def test_accepts_crlf_and_legal_folding_without_changing_readme(repo):
+    directory = repo.parent / "dist"
+    make_distributions(repo, directory, metadata_newline="\r\n",
+                       wheel_edit=lambda value: value.replace("Release fixture <", "Release fixture\n <", 1))
+    result = guard(repo, "artifacts", "--dist", str(directory))
+    assert result.returncode == 0, result.stderr
+
+
+def test_sdist_refuses_absent_citation(repo):
+    directory = repo.parent / "dist"
+    make_distributions(repo, directory, citation=False)
+    require_refusal(guard(repo, "artifacts", "--dist", str(directory)), "CITATION.cff")
+
+
+def test_sdist_refuses_changed_citation(repo):
+    directory = repo.parent / "dist"
+    make_distributions(repo, directory, citation_edit=lambda value: value + b"unreviewed: true\n")
+    require_refusal(guard(repo, "artifacts", "--dist", str(directory)), "sdist CITATION.cff differs")
+
+
+def test_sdist_manifest_source_cannot_admit_another_file(repo):
+    directory = repo.parent / "dist"
+    (repo / "MANIFEST.in").write_bytes(b"include CITATION.cff\ninclude another.txt\n")
+    make_distributions(repo, directory)
+    require_refusal(guard(repo, "artifacts", "--dist", str(directory)), "MANIFEST.in must include exactly CITATION.cff")
+
+
 @pytest.mark.parametrize(("original", "replacement"), [
     ("engine-fixture==1.2.3\n", "engine-fixture==9.0\n"),
     ("draw-fixture==3.4\n", ""),
@@ -479,6 +564,12 @@ def test_refuses_egg_requirements_drift(repo, original, replacement):
     ("engine-fixture==1.2.3", 'engine-fixture==1.2.3; sys_platform == \\"win32\\"', "exact numeric"),
     ('requires-python = ">=3.12"', 'requires-python = ">=3.12,<4"', "requires-python"),
     ("reader =", '"reader_mode" =', "extra name"),
+    ("Apache-2.0 AND CC-BY-4.0", "Apache-2.0", "project license"),
+    ('readme = "README.md"', 'readme = "different.md"', "project readme"),
+    ('description = "Synthetic release fixture"', 'dynamic = ["description"]', "static project metadata"),
+    ('"Programming Language :: Python :: 3.12"', '"Programming Language :: Python :: 3.13"', "project classifiers"),
+    ("fixture@example.invalid", "author-without-domain", "project author"),
+    ("/issues", "/pulls", "project URLs"),
 ])
 def test_refuses_unsupported_release_manifest_before_build(repo, event, original, replacement, reason):
     manifest = repo / "pyproject.toml"
