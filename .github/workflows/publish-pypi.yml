@@ -1,0 +1,113 @@
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+  queue: max
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      checksums: ${{ steps.admit.outputs.checksums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Admit the exact release source
+        run: |
+          python -I scripts/check_release.py source --repo "$GITHUB_WORKSPACE" \
+            --event "$GITHUB_EVENT_PATH" --ref="$GITHUB_REF" --sha="$GITHUB_SHA"
+      - name: Build, verify and smoke-install both distribution formats
+        id: admit
+        run: |
+          python -m pip install build==1.6.1
+          dist="$RUNNER_TEMP/pipinggraph-dist"
+          smoke="$RUNNER_TEMP/pipinggraph-smoke"
+          mkdir "$dist" "$smoke"
+          python -m build --outdir "$dist"
+          python -I scripts/check_release.py artifacts --repo "$GITHUB_WORKSPACE" --dist "$dist" \
+            > "$RUNNER_TEMP/pipinggraph-checksums.txt"
+          wheels=("$dist/"*.whl)
+          archives=("$dist/"*.tar.gz)
+          python -m venv "$smoke/wheel-venv"
+          python -m venv "$smoke/sdist-venv"
+          cd "$smoke"
+          wheel_python="$smoke/wheel-venv/bin/python"
+          sdist_python="$smoke/sdist-venv/bin/python"
+          "$wheel_python" -m pip install "${wheels[0]}[exchange]"
+          "$sdist_python" -m pip install --no-cache-dir "${archives[0]}[exchange]"
+          "$wheel_python" -I "$GITHUB_WORKSPACE/scripts/check_release.py" installed \
+            --repo "$GITHUB_WORKSPACE" --wheel "${wheels[0]}"
+          "$sdist_python" -I "$GITHUB_WORKSPACE/scripts/check_release.py" installed \
+            --repo "$GITHUB_WORKSPACE" --sdist "${archives[0]}"
+          {
+            echo 'checksums<<PIPINGGRAPH_SHA256'
+            cat "$RUNNER_TEMP/pipinggraph-checksums.txt"
+            echo 'PIPINGGRAPH_SHA256'
+          } >> "$GITHUB_OUTPUT"
+      - name: Store immutable admitted distributions
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pipinggraph-dist-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pipinggraph-dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment:
+      name: pypi
+      url: https://pypi.org/project/pipinggraph/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download the admitted artifact by ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: dist
+      - name: Require the exact admitted upload set and hashes
+        env:
+          EXPECTED_HASHES: ${{ needs.build.outputs.checksums }}
+        run: |
+          cd dist
+          shopt -s nullglob dotglob
+          files=(*)
+          [[ "${#files[@]}" -eq 2 ]]
+          for file in "${files[@]}"; do
+            [[ -f "$file" && ! -L "$file" ]]
+          done
+          mapfile -t checksum_lines <<< "$EXPECTED_HASHES"
+          [[ "${#checksum_lines[@]}" -eq 2 ]]
+          sha256sum --check --strict <<< "$EXPECTED_HASHES"
+      - name: Publish the admitted distributions and attestations
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+          verify-metadata: true
+          skip-existing: false
+          attestations: true
