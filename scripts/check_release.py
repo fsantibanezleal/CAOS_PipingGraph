@@ -3,8 +3,10 @@
 import argparse
 import ast
 from base64 import urlsafe_b64encode
+from collections import Counter
 import configparser
 import csv
+from dataclasses import dataclass
 from email import message_from_bytes, policy
 from hashlib import file_digest, sha256
 from importlib import metadata, resources
@@ -32,10 +34,21 @@ WHEEL_DIST_INFO = ("METADATA", "WHEEL", "RECORD", "entry_points.txt", "top_level
 SDIST_ROOT_FILES = ("LICENSE", "README.md", "pyproject.toml")
 SDIST_EGG_INFO = ("PKG-INFO", "SOURCES.txt", "dependency_links.txt", "entry_points.txt", "requires.txt",
                   "top_level.txt")
+NORMALIZED_NAME = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+RELEASE_NUMBER = r"(?:0|[1-9][0-9]*)"
+EXACT_DEPENDENCY = re.compile(rf"({NORMALIZED_NAME})=={RELEASE_NUMBER}(?:\.{RELEASE_NUMBER})*")
+PYTHON_BOUND = re.compile(rf">={RELEASE_NUMBER}\.{RELEASE_NUMBER}(?:\.{RELEASE_NUMBER})?")
 
 
 class AdmissionError(ValueError):
     """The release lacks a required piece of matching evidence."""
+
+
+@dataclass(frozen=True)
+class DependencyProfile:
+    requires_python: str
+    core: tuple[str, ...]
+    extras: dict[str, tuple[str, ...]]
 
 
 def require(condition, message):
@@ -49,11 +62,46 @@ def git(repo, *args):
     return result.stdout.strip()
 
 
+def release_project(repo):
+    return tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+
+
+def pinned_dependencies(requirements, scope):
+    require(isinstance(requirements, list), f"{scope} dependencies must be a static list")
+    names = set()
+    for requirement in requirements:
+        match = EXACT_DEPENDENCY.fullmatch(requirement) if isinstance(requirement, str) else None
+        require(match, f"{scope} dependencies must be canonical registry names with an exact numeric pin")
+        name = match[1]
+        require(name not in names, f"{scope} has a duplicate dependency: {name}")
+        names.add(name)
+    return tuple(requirements)
+
+
+def dependency_profile(project):
+    dynamic = project.get("dynamic", [])
+    dependency_fields = {"dependencies", "optional-dependencies", "requires-python"}
+    require(isinstance(dynamic, list) and dependency_fields.isdisjoint(dynamic),
+            "release requires static dependency fields in pyproject.toml")
+    python = project.get("requires-python")
+    require(isinstance(python, str) and PYTHON_BOUND.fullmatch(python),
+            "release requires-python must have a static >=major.minor[.patch] bound")
+    core = pinned_dependencies(project.get("dependencies", []), "core")
+    groups = project.get("optional-dependencies", {})
+    require(isinstance(groups, dict), "release extras must be a static table")
+    extras = {}
+    for group, requirements in groups.items():
+        require(re.fullmatch(NORMALIZED_NAME, group), f"extra name must be canonical: {group!r}")
+        extras[group] = pinned_dependencies(requirements, f"extra {group!r}")
+        require(extras[group], f"extra {group!r} must declare at least one pinned dependency")
+    return DependencyProfile(python, core, extras)
+
+
 def release_versions(repo):
     display = (repo / "VERSION").read_text(encoding="ascii").strip()
     require(re.fullmatch(DISPLAY_VERSION, display), "VERSION must have display format X.XX.XXX")
     normalized = ".".join(str(int(component)) for component in display.split("."))
-    project = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    project = release_project(repo)
     require(project.get("name") == PROJECT, f"project name must be {PROJECT}")
     require(project.get("version") == normalized, "project version does not match normalized VERSION")
     require(project.get("scripts", {}).get(PROJECT) == ENTRY_POINT, "project console entry point differs")
@@ -84,6 +132,7 @@ def check_source(repo, event, ref, sha):
             and release.get("draft") is False and release.get("prerelease") is False,
             "expected a stable published release")
     display, _ = release_versions(repo)
+    dependency_profile(release_project(repo))
     tag = f"v{display}"
     require(release.get("tag_name") == tag, "release tag does not match padded VERSION")
     require(ref == f"refs/tags/{tag}", "event ref is not the exact release tag ref")
@@ -124,10 +173,35 @@ def check_package_data(read, package_prefix, sources):
                 f"bundled {relative} bytes differ from the checkout")
 
 
-def check_metadata(raw, version, label):
-    message = message_from_bytes(raw, policy=policy.default)
+def check_metadata(raw, version, dependencies, label):
+    message = message_from_bytes(raw, policy=policy.compat32)
+    require(not message.defects, f"{label} contains malformed headers")
     require(message.get_all("Name") == [PROJECT] and message.get_all("Version") == [version],
             f"{label} has the wrong distribution name or version")
+    require(not any(str(field).strip().lower() in {"requires-dist", "requires-python", "provides-extra"}
+                    for field in message.get_all("Dynamic", [])),
+            f"{label} Dynamic declares a dependency field")
+    expected_requires = [
+        *dependencies.core,
+        *(f'{item}; extra == "{group}"' for group, items in dependencies.extras.items() for item in items),
+    ]
+    expected = {
+        "Requires-Python": [dependencies.requires_python],
+        "Provides-Extra": tuple(dependencies.extras),
+        "Requires-Dist": expected_requires,
+    }
+    for field, values in expected.items():
+        require(Counter(message.get_all(field, [])) == Counter(values),
+                f"{label} {field} differs from static pyproject.toml declarations")
+
+
+def check_egg_requirements(raw, dependencies):
+    expected = list(dependencies.core)
+    for group, requirements in sorted(dependencies.extras.items()):
+        expected.extend([f"[{group}]", *requirements])
+    lines = raw.decode("ascii").replace("\r\n", "\n").split("\n")
+    observed = [line for line in lines if line]
+    require(observed == expected, "sdist egg-info/requires.txt differs from static pyproject.toml declarations")
 
 
 def check_ini(raw, section, values, label):
@@ -178,7 +252,7 @@ def expected_wheel_generator(repo):
     return f"setuptools ({match[1]})"
 
 
-def check_wheel(path, root, version, repo, sources):
+def check_wheel(path, root, version, repo, sources, dependencies):
     with zipfile.ZipFile(path) as wheel:
         info = f"{root}.dist-info"
         expected = {f"{PROJECT}/{name}" for name in sources}
@@ -190,7 +264,7 @@ def check_wheel(path, root, version, repo, sources):
             require(mode in (0, stat.S_IFREG) and not (member.external_attr & 0x10) and not member.is_dir(),
                     f"non-regular wheel member {member.orig_filename!r}")
             require(not member.flag_bits & 1, f"encrypted wheel member {member.orig_filename!r}")
-        check_metadata(wheel.read(f"{info}/METADATA"), version, "wheel metadata")
+        check_metadata(wheel.read(f"{info}/METADATA"), version, dependencies, "wheel metadata")
         tags = message_from_bytes(wheel.read(f"{info}/WHEEL"), policy=policy.default)
         require(tags.get_all("Generator") == [expected_wheel_generator(repo)],
                 "wheel generator does not match the pinned build backend")
@@ -207,7 +281,7 @@ def check_wheel(path, root, version, repo, sources):
         check_wheel_record(wheel, f"{info}/RECORD", expected)
 
 
-def check_sdist(path, root, version, repo, sources):
+def check_sdist(path, root, version, repo, sources, dependencies):
     with tarfile.open(path, "r:gz") as sdist:
         egg_info = f"src/{PROJECT}.egg-info"
         manifest_files = set(SDIST_ROOT_FILES)
@@ -230,7 +304,7 @@ def check_sdist(path, root, version, repo, sources):
                 return stream.read()
 
         package_metadata = read("PKG-INFO")
-        check_metadata(package_metadata, version, "sdist metadata")
+        check_metadata(package_metadata, version, dependencies, "sdist metadata")
         require(read(f"{egg_info}/PKG-INFO") == package_metadata, "sdist generated metadata differs from PKG-INFO")
         for name in SDIST_ROOT_FILES:
             require(read(name) == (repo / name).read_bytes(), f"sdist {name} differs from the checkout")
@@ -242,6 +316,7 @@ def check_sdist(path, root, version, repo, sources):
         require(read(f"{egg_info}/top_level.txt").decode("ascii").splitlines() == [PROJECT],
                 "sdist top-level package differs")
         require(not read(f"{egg_info}/dependency_links.txt").strip(), "sdist dependency links must be empty")
+        check_egg_requirements(read(f"{egg_info}/requires.txt"), dependencies)
         check_package_data(read, f"src/{PROJECT}", sources)
 
 
@@ -259,8 +334,9 @@ def check_artifacts(repo, dist):
             and all(path.is_file() and not path.is_symlink() for path in (wheel, sdist)),
             f"expected exactly one wheel and one sdist for {PROJECT} {version}")
     sources = package_files(repo / "src" / PROJECT)
-    check_wheel(wheel, prefix, version, repo, sources)
-    check_sdist(sdist, prefix, version, repo, sources)
+    dependencies = dependency_profile(release_project(repo))
+    check_wheel(wheel, prefix, version, repo, sources, dependencies)
+    check_sdist(sdist, prefix, version, repo, sources, dependencies)
     for path in (wheel, sdist):
         print(f"{sha256_file(path)}  {path.name}")
 
@@ -271,14 +347,17 @@ def check_installed(repo, artifact):
     require(sys.flags.isolated and sys.prefix != sys.base_prefix
             and not Path.cwd().resolve().is_relative_to(repo),
             "installed check requires isolated Python in a fresh virtual environment outside the checkout")
+    installed = metadata.distribution(PROJECT)
+    installed_metadata = installed.read_text("METADATA")
+    require(installed_metadata is not None, "installed distribution metadata is missing")
+    check_metadata(installed_metadata.encode("utf-8"), version,
+                   dependency_profile(release_project(repo)), "installed metadata")
     import pipinggraph
     from pipinggraph.exports import validate_dexpi_xml
 
     require(Path(pipinggraph.__file__).resolve().is_relative_to(prefix),
             "pipinggraph must be imported from the release virtual environment")
     require(pipinggraph.__version__ == display, "installed import version does not match padded VERSION")
-    installed = metadata.distribution(PROJECT)
-    require(installed.version == version, "installed distribution version does not match normalized VERSION")
     origin = json.loads(installed.read_text("direct_url.json") or "{}")
     archive = origin.get("archive_info", {})
     archive_sha256 = sha256_file(artifact)

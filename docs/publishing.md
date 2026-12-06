@@ -53,11 +53,30 @@ configuration may contain only the neutral setuptools egg-info options. Both
 archives refuse duplicate paths, unlisted members and aliases, links and special
 files before either archive is installed. [Source distribution format](https://packaging.python.org/en/latest/specifications/source-distribution-format/)
 
+## Dependency metadata
+
+The release manifest uses static dependencies and extras. Each dependency uses a
+canonical lowercase distribution name with an exact numeric version, such as
+`networkx==3.7`. Extra names use the same lowercase naming style, and a package
+may appear once in each declared group. The Python requirement uses one inclusive
+numeric lower bound, such as `>=3.12`. Future syntax such as ranges, direct URLs,
+dependency extras or source platform markers requires a reviewed release-profile
+change. The source guard refuses unsupported or dynamic dependency fields before
+the build. [Dependency specifiers](https://packaging.python.org/en/latest/specifications/dependency-specifiers/)
+
+Before installation, the guard compares every `Requires-Dist`, `Requires-Python`
+and `Provides-Extra` value with the manifest in the wheel and source distribution.
+An optional dependency gets exactly the `extra == "group"` marker for its
+declared group. The guard also checks the source distribution's generated
+`requires.txt` group membership and repeats the metadata comparison for each
+installed archive. [Core metadata](https://packaging.python.org/en/latest/specifications/core-metadata/)
+
 ## Initial configuration
 
-At workflow preparation on December 5, 2026, the source repository was private,
-`.github/workflows/publish-pypi.yml` was prepared on the task branch, and creation
-of the `pypi` environment was pending. The registry JSON endpoint returned HTTP 404
+At workflow preparation on December 5, 2026, the source repository was private and
+`.github/workflows/publish-pypi.yml` was on the task branch. GitHub confirmed the
+dedicated `pypi` environment and a tag-only deployment rule matching `v*`.
+The registry JSON endpoint returned HTTP 404
 for `pipinggraph`. That establishes the absence of a public response at the time of
 the check. Project-name availability and the owner account's binding require separate
 verification. [PyPI project lookup](https://pypi.org/pypi/pipinggraph/json)
@@ -70,9 +89,8 @@ verification. [PyPI project lookup](https://pypi.org/pypi/pipinggraph/json)
 | Workflow filename | `publish-pypi.yml` |
 | GitHub environment | `pypi` |
 
-Make the approved source public and configure the dedicated `pypi` GitHub environment
-before the first public release. Select a tag deployment rule for `v*` and apply the
-repository's release review policy. [GitHub environment settings](https://github.com/fsantibanezleal/CAOS_PipingGraph/settings/environments)
+Before first publication, make the approved source public, verify the
+`pypi` environment's tag rule and record release authorization. [GitHub environment settings](https://github.com/fsantibanezleal/CAOS_PipingGraph/settings/environments)
 
 Register the tuple above on the pending Trusted Publisher form. A pending publisher grants
 the designated workflow permission to create the project on its first successful publication.

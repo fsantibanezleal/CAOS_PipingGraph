@@ -25,6 +25,23 @@ DIST_ROOT = "pipinggraph-12.4.7"
 ENTRY_POINTS = "[console_scripts]\npipinggraph = pipinggraph.cli:main\n"
 SETUP_CFG = "[egg_info]\ntag_build = \ntag_date = 0\n"
 SETUPTOOLS = "84.2.1"
+PROJECT_DEPENDENCIES = (
+    'requires-python = ">=3.12"\n'
+    'dependencies = ["engine-fixture==1.2.3"]\n'
+    '[project.optional-dependencies]\n'
+    'reader = ["xml-fixture==2.0.1"]\n'
+    'report = ["xml-fixture==2.0.1", "draw-fixture==3.4"]\n'
+)
+DEPENDENCY_HEADERS = (
+    "Requires-Python: >=3.12\n"
+    "Requires-Dist: engine-fixture==1.2.3\n"
+    "Provides-Extra: reader\n"
+    'Requires-Dist: xml-fixture==2.0.1; extra == "reader"\n'
+    "Provides-Extra: report\n"
+    'Requires-Dist: xml-fixture==2.0.1; extra == "report"\n'
+    'Requires-Dist: draw-fixture==3.4; extra == "report"\n'
+)
+EGG_REQUIREMENTS = "engine-fixture==1.2.3\n\n[reader]\nxml-fixture==2.0.1\n\n[report]\nxml-fixture==2.0.1\ndraw-fixture==3.4\n"
 DEXPI = "schemas/dexpi/"
 DEXPI_ASSETS = ("DEXPI_XML_Schema.xsd", "Builtin.xml", "Core.xml", "Plant.xml")
 SCHEMA_OLD = Path("schemas/evidence-graph.schema.json")
@@ -59,6 +76,7 @@ def repo(tmp_path):
     (source / "pyproject.toml").write_text(
         f'[build-system]\nrequires = ["setuptools=={SETUPTOOLS}"]\nbuild-backend = "setuptools.build_meta"\n'
         f'[project]\nname = "pipinggraph"\nversion = "{NORMALIZED}"\n'
+        + PROJECT_DEPENDENCIES +
         '[project.scripts]\npipinggraph = "pipinggraph.cli:main"\n',
         encoding="utf-8",
     )
@@ -177,11 +195,12 @@ def test_rejects_committed_version_drift(repo, event, path, content, reason):
 def make_distributions(repo, directory, *, wheel_edition=NORMALIZED, corrupt_sdist=False,
                        omit_new_schema=False, corrupt_wheel_source=False,
                        entry_points=ENTRY_POINTS, setup_cfg=SETUP_CFG,
-                       generator=SETUPTOOLS, extra_manifest_entry=None):
+                       generator=SETUPTOOLS, extra_manifest_entry=None, wheel_headers=DEPENDENCY_HEADERS,
+                       sdist_headers=DEPENDENCY_HEADERS, egg_requirements=EGG_REQUIREMENTS):
     directory.mkdir()
     dist_info = f"{DIST_ROOT}.dist-info"
-    wheel_metadata = f"Metadata-Version: 2.4\nName: pipinggraph\nVersion: {wheel_edition}\n\n"
-    sdist_metadata = f"Metadata-Version: 2.4\nName: pipinggraph\nVersion: {NORMALIZED}\n\n"
+    wheel_metadata = f"Metadata-Version: 2.4\nName: pipinggraph\nVersion: {wheel_edition}\n{wheel_headers}\n"
+    sdist_metadata = f"Metadata-Version: 2.4\nName: pipinggraph\nVersion: {NORMALIZED}\n{sdist_headers}\n"
     package = repo / "src" / "pipinggraph"
     sources = [Path("__init__.py"), Path("cli.py"), SCHEMA_OLD, SCHEMA_NEW]
     sources.extend(Path(DEXPI + name) for name in (*DEXPI_ASSETS, "SOURCE.md"))
@@ -227,7 +246,7 @@ def make_distributions(repo, directory, *, wheel_edition=NORMALIZED, corrupt_sdi
             "SOURCES.txt": b"",
             "dependency_links.txt": b"\n",
             "entry_points.txt": ENTRY_POINTS.encode(),
-            "requires.txt": b"\n",
+            "requires.txt": egg_requirements.encode(),
             "top_level.txt": b"pipinggraph\n",
         }
         manifest_paths = [
@@ -413,3 +432,59 @@ def test_wheel_refuses_backend_version_different_from_manifest(repo):
     directory = repo.parent / "dist"
     make_distributions(repo, directory, generator="80.0.0")
     require_refusal(guard(repo, "artifacts", "--dist", str(directory)), "wheel generator")
+
+
+@pytest.mark.parametrize("archive", ["wheel", "sdist"])
+@pytest.mark.parametrize(("original", "replacement", "field"), [
+    ("Requires-Dist: engine-fixture==1.2.3\n", "Requires-Dist: engine-fixture==9.0\n", "Requires-Dist"),
+    ("Requires-Dist: engine-fixture==1.2.3\n", "", "Requires-Dist"),
+    ("", 'Requires-Dist: unlisted-fixture==1.1; sys_platform == "win32"\n', "Requires-Dist"),
+    ("", "Requires-Dist: engine-fixture==1.2.3\n", "Requires-Dist"),
+    ('extra == "reader"', 'extra == "other"', "Requires-Dist"),
+    ('extra == "reader"', 'extra == "reader" or sys_platform == "win32"', "Requires-Dist"),
+    ("Provides-Extra: reader\n", "Provides-Extra: other\n", "Provides-Extra"),
+    ("", "Provides-Extra: reader\n", "Provides-Extra"),
+    ("Requires-Python: >=3.12", "Requires-Python: >=3.10", "Requires-Python"),
+    ("Requires-Python: >=3.12\n", "", "Requires-Python"),
+    ("", "Requires-Python: >=3.12\n", "Requires-Python"),
+    ("", "Dynamic: Requires-Dist\n", "Dynamic"),
+])
+def test_refuses_dependency_metadata_drift(repo, archive, original, replacement, field):
+    directory = repo.parent / "dist"
+    # The unchanged sibling remains valid. For wheel changes the fixture hashes the altered METADATA in RECORD.
+    # For sdist changes it writes identical changed root and egg-info PKG-INFO, as setuptools does.
+    planted = DEPENDENCY_HEADERS.replace(original, replacement, 1) if original else DEPENDENCY_HEADERS + replacement
+    make_distributions(repo, directory, **{f"{archive}_headers": planted})
+    require_refusal(guard(repo, "artifacts", "--dist", str(directory)), f"{archive} metadata {field}")
+
+
+@pytest.mark.parametrize(("original", "replacement"), [
+    ("engine-fixture==1.2.3\n", "engine-fixture==9.0\n"),
+    ("draw-fixture==3.4\n", ""),
+    ("[reader]\n", '[reader:sys_platform == "win32"]\n'),
+    ("[report]\n", "[reader]\n"),
+    ("[reader]\n", "unlisted-fixture==1.1\n[reader]\n"),
+])
+def test_refuses_egg_requirements_drift(repo, original, replacement):
+    directory = repo.parent / "dist"
+    make_distributions(repo, directory, egg_requirements=EGG_REQUIREMENTS.replace(original, replacement, 1))
+    require_refusal(guard(repo, "artifacts", "--dist", str(directory)), "sdist egg-info/requires.txt")
+
+
+@pytest.mark.parametrize(("original", "replacement", "reason"), [
+    ('dependencies = ["engine-fixture==1.2.3"]', 'dynamic = ["dependencies"]', "static dependency fields"),
+    ('dependencies = ["engine-fixture==1.2.3"]',
+     'dependencies = ["engine-fixture==1.2.3", "engine-fixture==9.0"]', "duplicate dependency"),
+    ("engine-fixture==1.2.3", "engine-fixture>=1.0", "exact numeric"),
+    ("engine-fixture==1.2.3", 'engine-fixture==1.2.3; sys_platform == \\"win32\\"', "exact numeric"),
+    ('requires-python = ">=3.12"', 'requires-python = ">=3.12,<4"', "requires-python"),
+    ("reader =", '"reader_mode" =', "extra name"),
+])
+def test_refuses_unsupported_release_manifest_before_build(repo, event, original, replacement, reason):
+    manifest = repo / "pyproject.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(original, replacement, 1), encoding="utf-8")
+    git(repo, "add", "pyproject.toml")
+    git(repo, "commit", "-qm", "Commit unsupported release requirements")
+    git(repo, "tag", "-f", TAG)
+    git(repo, "update-ref", "refs/remotes/origin/main", git(repo, "rev-parse", "HEAD"))
+    require_refusal(source_guard(repo, event), reason)
