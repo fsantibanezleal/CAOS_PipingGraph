@@ -1,0 +1,343 @@
+"""Verify release inputs, distributions and an isolated installation before upload."""
+
+import argparse
+import ast
+from base64 import urlsafe_b64encode
+import configparser
+import csv
+from email import message_from_bytes, policy
+from hashlib import file_digest, sha256
+from importlib import metadata, resources
+from io import StringIO
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import subprocess
+import sys
+import sysconfig
+import tarfile
+import tomllib
+import zipfile
+
+
+PROJECT = "pipinggraph"
+REPOSITORY = "fsantibanezleal/CAOS_PipingGraph"
+ENTRY_POINT = "pipinggraph.cli:main"
+DISPLAY_VERSION = r"(?:0|[1-9][0-9]*)\.[0-9]{2}\.[0-9]{3}"
+DEXPI = "schemas/dexpi"
+DEXPI_ASSETS = ("DEXPI_XML_Schema.xsd", "Builtin.xml", "Core.xml", "Plant.xml")
+WHEEL_DIST_INFO = ("METADATA", "WHEEL", "RECORD", "entry_points.txt", "top_level.txt", "licenses/LICENSE")
+SDIST_ROOT_FILES = ("LICENSE", "README.md", "pyproject.toml")
+SDIST_EGG_INFO = ("PKG-INFO", "SOURCES.txt", "dependency_links.txt", "entry_points.txt", "requires.txt",
+                  "top_level.txt")
+
+
+class AdmissionError(ValueError):
+    """The release lacks a required piece of matching evidence."""
+
+
+def require(condition, message):
+    if not condition:
+        raise AdmissionError(message)
+
+
+def git(repo, *args):
+    result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    require(result.returncode == 0, f"git {args[0]} failed: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def release_versions(repo):
+    display = (repo / "VERSION").read_text(encoding="ascii").strip()
+    require(re.fullmatch(DISPLAY_VERSION, display), "VERSION must have display format X.XX.XXX")
+    normalized = ".".join(str(int(component)) for component in display.split("."))
+    project = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    require(project.get("name") == PROJECT, f"project name must be {PROJECT}")
+    require(project.get("version") == normalized, "project version does not match normalized VERSION")
+    require(project.get("scripts", {}).get(PROJECT) == ENTRY_POINT, "project console entry point differs")
+    module = ast.parse((repo / "src" / PROJECT / "__init__.py").read_bytes())
+    assignments = [
+        node.value for node in module.body
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "__version__" for target in node.targets
+        )
+    ]
+    require(len(assignments) == 1 and isinstance(assignments[0], ast.Constant)
+            and assignments[0].value == display, "import version does not match padded VERSION")
+    headers = re.findall(
+        rf"^## \[({DISPLAY_VERSION})\] - [0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}\s*$",
+        (repo / "CHANGELOG.md").read_text(encoding="utf-8"), re.MULTILINE,
+    )
+    require(headers and headers[0] == display, "latest released changelog entry does not match VERSION")
+    return display, normalized
+
+
+def check_source(repo, event, ref, sha):
+    event_data = json.loads(event.read_text(encoding="utf-8"))
+    release = event_data["release"]
+    repository = event_data["repository"]
+    require(repository.get("full_name") == REPOSITORY and repository.get("private") is False,
+            "expected the designated public repository")
+    require(event_data.get("action") == "published"
+            and release.get("draft") is False and release.get("prerelease") is False,
+            "expected a stable published release")
+    display, _ = release_versions(repo)
+    tag = f"v{display}"
+    require(release.get("tag_name") == tag, "release tag does not match padded VERSION")
+    require(ref == f"refs/tags/{tag}", "event ref is not the exact release tag ref")
+    require(re.fullmatch(r"[0-9a-f]{40}", sha), "event commit must be a full SHA")
+    require(git(repo, "rev-parse", "--verify", "HEAD^{commit}") == sha
+            and git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}") == sha,
+            "event commit, checkout and tag do not identify the same commit")
+    # The payload's target_commitish is advisory when a release uses an existing tag.
+    main_history = git(repo, "rev-list", "--first-parent", "refs/remotes/origin/main")
+    require(sha in main_history.splitlines(), "tagged commit is outside the first-parent history of origin/main")
+    require(not git(repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"),
+            "release working tree is dirty")
+    print(f"Admitted {ref} at {sha}")
+
+
+def dexpi_digests(notice):
+    pairs = re.findall(r"^\| ([\w.]+) \| [^|]+ \| ([0-9a-f]{64}) \|\s*$", notice, re.MULTILINE)
+    digests = dict(pairs)
+    require(len(pairs) == len(DEXPI_ASSETS) and digests.keys() == set(DEXPI_ASSETS),
+            "DEXPI SOURCE.md does not declare each reviewed digest exactly once")
+    return digests
+
+
+def package_files(source_package):
+    sources = set(source_package.rglob("*.py"))
+    sources.update((source_package / "schemas").glob("*.schema.json"))
+    sources.update(source_package / DEXPI / name for name in (*DEXPI_ASSETS, "SOURCE.md"))
+    return {source.relative_to(source_package).as_posix(): source for source in sources}
+
+
+def check_package_data(read, package_prefix, sources):
+    notice = read(f"{package_prefix}/{DEXPI}/SOURCE.md")
+    for name, digest in dexpi_digests(notice.decode("utf-8")).items():
+        data = read(f"{package_prefix}/{DEXPI}/{name}")
+        require(sha256(data).hexdigest() == digest, f"bundled {name} bytes differ from the reviewed digest")
+    for relative, source in sorted(sources.items()):
+        require(read(f"{package_prefix}/{relative}") == source.read_bytes(),
+                f"bundled {relative} bytes differ from the checkout")
+
+
+def check_metadata(raw, version, label):
+    message = message_from_bytes(raw, policy=policy.default)
+    require(message.get_all("Name") == [PROJECT] and message.get_all("Version") == [version],
+            f"{label} has the wrong distribution name or version")
+
+
+def check_ini(raw, section, values, label):
+    config = configparser.ConfigParser(interpolation=None, delimiters=("=",))
+    config.optionxform = str
+    try:
+        config.read_string(raw.decode("utf-8"))
+    except configparser.Error as exc:
+        raise AdmissionError(f"{label} is malformed: {exc}") from exc
+    require(not config.defaults() and config.sections() == [section] and dict(config[section]) == values,
+            f"{label} differs from the release profile")
+
+
+def check_members(names, allowed, required, label):
+    seen = set()
+    for name in names:
+        require(name not in seen, f"{label} contains duplicate member {name!r}")
+        require(name in allowed, f"unexpected or unsafe {label} member {name!r}")
+        seen.add(name)
+    missing = required - seen
+    require(not missing, f"missing {label} members: {', '.join(sorted(missing))}")
+
+
+def check_wheel_record(wheel, record_name, names):
+    record = csv.reader(StringIO(wheel.read(record_name).decode("utf-8"), newline=""), strict=True)
+    seen = set()
+    for row in record:
+        require(len(row) == 3, "wheel RECORD row must have three fields")
+        name, digest, size = row
+        require(name in names and name not in seen, f"unexpected or duplicate wheel RECORD path {name!r}")
+        seen.add(name)
+        if name == record_name:
+            require(not digest and not size, "wheel RECORD self-entry must omit digest and size")
+        else:
+            with wheel.open(name) as member:
+                encoded = urlsafe_b64encode(file_digest(member, "sha256").digest()).decode("ascii").rstrip("=")
+            require(digest == f"sha256={encoded}" and size == str(wheel.getinfo(name).file_size),
+                    f"wheel RECORD digest or size differs for {name!r}")
+    require(seen == names, "wheel RECORD does not cover exactly the wheel files")
+
+
+def expected_wheel_generator(repo):
+    system = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))["build-system"]
+    require(system.get("build-backend") == "setuptools.build_meta", "release build backend must be setuptools")
+    requirements = system.get("requires", [])
+    match = re.fullmatch(r"setuptools==([0-9]+\.[0-9]+\.[0-9]+)", requirements[0]) if len(requirements) == 1 else None
+    require(match, "release build backend must be pinned to one exact setuptools version")
+    return f"setuptools ({match[1]})"
+
+
+def check_wheel(path, root, version, repo, sources):
+    with zipfile.ZipFile(path) as wheel:
+        info = f"{root}.dist-info"
+        expected = {f"{PROJECT}/{name}" for name in sources}
+        expected.update(f"{info}/{name}" for name in WHEEL_DIST_INFO)
+        members = wheel.infolist()
+        check_members((member.orig_filename for member in members), expected, expected, "wheel")
+        for member in members:
+            mode = stat.S_IFMT(member.external_attr >> 16)
+            require(mode in (0, stat.S_IFREG) and not (member.external_attr & 0x10) and not member.is_dir(),
+                    f"non-regular wheel member {member.orig_filename!r}")
+            require(not member.flag_bits & 1, f"encrypted wheel member {member.orig_filename!r}")
+        check_metadata(wheel.read(f"{info}/METADATA"), version, "wheel metadata")
+        tags = message_from_bytes(wheel.read(f"{info}/WHEEL"), policy=policy.default)
+        require(tags.get_all("Generator") == [expected_wheel_generator(repo)],
+                "wheel generator does not match the pinned build backend")
+        require(tags.get_all("Wheel-Version") == ["1.0"] and tags.get_all("Tag") == ["py3-none-any"]
+                and tags.get_all("Root-Is-Purelib") == ["true"],
+                "wheel metadata must describe a universal pure-Python distribution")
+        check_ini(wheel.read(f"{info}/entry_points.txt"), "console_scripts", {PROJECT: ENTRY_POINT},
+                  "wheel entry points")
+        require(wheel.read(f"{info}/top_level.txt").decode("ascii").splitlines() == [PROJECT],
+                "wheel top-level package differs")
+        require(wheel.read(f"{info}/licenses/LICENSE") == (repo / "LICENSE").read_bytes(),
+                "wheel license differs from the checkout")
+        check_package_data(wheel.read, PROJECT, sources)
+        check_wheel_record(wheel, f"{info}/RECORD", expected)
+
+
+def check_sdist(path, root, version, repo, sources):
+    with tarfile.open(path, "r:gz") as sdist:
+        egg_info = f"src/{PROJECT}.egg-info"
+        manifest_files = set(SDIST_ROOT_FILES)
+        manifest_files.update(f"src/{PROJECT}/{name}" for name in sources)
+        manifest_files.update(f"{egg_info}/{name}" for name in SDIST_EGG_INFO)
+        paths = {f"{root}/{name}" for name in manifest_files | {"PKG-INFO", "setup.cfg"}}
+        directories = {str(parent) for name in paths for parent in PurePosixPath(name).parents
+                       if str(parent) != "."}
+        members = sdist.getmembers()
+        check_members((member.name for member in members), paths | directories, paths, "sdist")
+        for member in members:
+            if member.name in directories:
+                require(member.isdir(), f"sdist directory path is not a directory: {member.name!r}")
+            else:
+                require(member.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and not member.issparse(),
+                        f"non-regular sdist member {member.name!r}")
+
+        def read(name):
+            with sdist.extractfile(f"{root}/{name}") as stream:
+                return stream.read()
+
+        package_metadata = read("PKG-INFO")
+        check_metadata(package_metadata, version, "sdist metadata")
+        require(read(f"{egg_info}/PKG-INFO") == package_metadata, "sdist generated metadata differs from PKG-INFO")
+        for name in SDIST_ROOT_FILES:
+            require(read(name) == (repo / name).read_bytes(), f"sdist {name} differs from the checkout")
+        check_ini(read("setup.cfg"), "egg_info", {"tag_build": "", "tag_date": "0"}, "sdist setup.cfg")
+        check_ini(read(f"{egg_info}/entry_points.txt"), "console_scripts", {PROJECT: ENTRY_POINT},
+                  "sdist entry points")
+        source_list = read(f"{egg_info}/SOURCES.txt").decode("utf-8").splitlines()
+        check_members(source_list, manifest_files, manifest_files, "sdist source manifest")
+        require(read(f"{egg_info}/top_level.txt").decode("ascii").splitlines() == [PROJECT],
+                "sdist top-level package differs")
+        require(not read(f"{egg_info}/dependency_links.txt").strip(), "sdist dependency links must be empty")
+        check_package_data(read, f"src/{PROJECT}", sources)
+
+
+def sha256_file(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+def check_artifacts(repo, dist):
+    _, version = release_versions(repo)
+    prefix = f"{PROJECT}-{version}"
+    wheel = dist / f"{prefix}-py3-none-any.whl"
+    sdist = dist / f"{prefix}.tar.gz"
+    require(set(dist.iterdir()) == {wheel, sdist}
+            and all(path.is_file() and not path.is_symlink() for path in (wheel, sdist)),
+            f"expected exactly one wheel and one sdist for {PROJECT} {version}")
+    sources = package_files(repo / "src" / PROJECT)
+    check_wheel(wheel, prefix, version, repo, sources)
+    check_sdist(sdist, prefix, version, repo, sources)
+    for path in (wheel, sdist):
+        print(f"{sha256_file(path)}  {path.name}")
+
+
+def check_installed(repo, artifact):
+    display, version = release_versions(repo)
+    prefix = Path(sys.prefix).resolve()
+    require(sys.flags.isolated and sys.prefix != sys.base_prefix
+            and not Path.cwd().resolve().is_relative_to(repo),
+            "installed check requires isolated Python in a fresh virtual environment outside the checkout")
+    import pipinggraph
+    from pipinggraph.exports import validate_dexpi_xml
+
+    require(Path(pipinggraph.__file__).resolve().is_relative_to(prefix),
+            "pipinggraph must be imported from the release virtual environment")
+    require(pipinggraph.__version__ == display, "installed import version does not match padded VERSION")
+    installed = metadata.distribution(PROJECT)
+    require(installed.version == version, "installed distribution version does not match normalized VERSION")
+    origin = json.loads(installed.read_text("direct_url.json") or "{}")
+    archive = origin.get("archive_info", {})
+    archive_sha256 = sha256_file(artifact)
+    require(archive.get("hashes", {}).get("sha256") == archive_sha256,
+            "installed distribution does not report the checked archive digest")
+
+    scripts = Path(sysconfig.get_path("scripts"))
+    console = scripts / ("pipinggraph.exe" if os.name == "nt" else PROJECT)
+    env = {key: val for key, val in os.environ.items() if key not in {"PYTHONHOME", "PYTHONPATH"}}
+    cli = subprocess.run([str(console), "--version"], capture_output=True, text=True, env=env)
+    require(cli.returncode == 0 and cli.stdout.strip() == f"{PROJECT} {display}",
+            "installed console entry point does not report padded VERSION")
+    package = resources.files(PROJECT)
+    schemas = sorted((repo / "src" / PROJECT / "schemas").glob("*.schema.json"))
+    for schema in schemas:
+        require(package.joinpath("schemas", schema.name).read_bytes() == schema.read_bytes(),
+                f"installed {schema.name} bytes differ from the checkout")
+    dexpi = package.joinpath(*DEXPI.split("/"))
+    digests = dexpi_digests(dexpi.joinpath("SOURCE.md").read_text(encoding="utf-8"))
+    for name, digest in digests.items():
+        require(sha256(dexpi.joinpath(name).read_bytes()).hexdigest() == digest,
+                f"installed {name} bytes differ from the reviewed digest")
+    invalid = validate_dexpi_xml(b"<not-dexpi/>")
+    require(invalid["xsd_ok"] is False and invalid["schema_sha256"] == digests["DEXPI_XML_Schema.xsd"],
+            "installed validator did not load the pinned DEXPI schema and reject invalid XML")
+    print(f"{cli.stdout.strip()} | installed {artifact.name} | SHA-256 {archive_sha256}")
+    print(f"Loaded {len(digests)} DEXPI resources | XSD SHA-256 {invalid['schema_sha256']}")
+    print("Verified installed JSON schemas: " + ", ".join(schema.name for schema in schemas))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    source = commands.add_parser("source", help="match the release event with a clean source checkout")
+    source.add_argument("--repo", type=Path, required=True)
+    source.add_argument("--event", type=Path, required=True)
+    source.add_argument("--ref", required=True)
+    source.add_argument("--sha", required=True)
+    artifacts = commands.add_parser("artifacts", help="verify sdist and wheel and emit SHA-256 checksums")
+    artifacts.add_argument("--repo", type=Path, required=True)
+    artifacts.add_argument("--dist", type=Path, required=True)
+    installed = commands.add_parser("installed", help="exercise the installed distribution in a clean venv")
+    installed.add_argument("--repo", type=Path, required=True)
+    archive = installed.add_mutually_exclusive_group(required=True)
+    archive.add_argument("--wheel", type=Path)
+    archive.add_argument("--sdist", type=Path)
+    args = parser.parse_args()
+    repo = args.repo.resolve()
+    try:
+        if args.command == "source":
+            check_source(repo, args.event, args.ref, args.sha)
+        elif args.command == "artifacts":
+            check_artifacts(repo, args.dist)
+        else:
+            check_installed(repo, args.wheel or args.sdist)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError, SyntaxError,
+            csv.Error, zipfile.BadZipFile, tarfile.TarError) as exc:
+        parser.exit(1, f"Release admission refused: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -8,6 +8,7 @@
 
 - Explicit, quantized utility-floor policy in evidence-graph 1.1.0, preserving legacy 1.0.0 no-floor bytes and source observations.
 - Floor-aware source review, bounded inference and export replay with refusal of stale or forged policy claims.
+- Exact-tag PyPI OIDC workflow preparation, pinned build backend and closed wheel/source archive admission, including clean installed CLI and standard resources. Public upload still requires its real account and visibility prerequisites.
 - This is a private candidate change; no public release or upload is claimed.
 
 ### Fixed
