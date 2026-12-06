@@ -248,9 +248,17 @@ def check_package_data(read, package_prefix, sources):
 def check_metadata(raw, version, profile, label):
     normalized = text_newlines(raw, label)
     message = message_from_bytes(normalized, policy=policy.default)
+    require(message.get_unixfrom() is None, f"{label} must not contain a Unix envelope")
     require(not message.defects and not any(header.defects for _, header in message.items()),
             f"{label} contains malformed headers")
-    require(message.get_all("Name") == [PROJECT] and message.get_all("Version") == [version],
+    # Email's semantic headers decode encoded words. Bind the literal Core Metadata
+    # profile on disk as well, after only RFC line unfolding.
+    raw_values = {}
+    for field, value in message.raw_items():
+        unfolded = re.sub(r"\n(?=[ \t])", "", value)
+        raw_values.setdefault(field.lower(), []).append(unfolded)
+    require(message.get_all("Name") == [PROJECT] and raw_values.get("name") == [PROJECT]
+            and message.get_all("Version") == [version] and raw_values.get("version") == [version],
             f"{label} has the wrong distribution name or version")
     dependencies = profile.dependencies
     expected_requires = [
@@ -264,8 +272,10 @@ def check_metadata(raw, version, profile, label):
         "Requires-Dist": expected_requires,
     }
     for field, values in expected.items():
-        require(Counter(map(str, message.get_all(field, []))) == Counter(values),
-                f"{label} {field} differs from static pyproject.toml declarations")
+        expected_values = Counter(values)
+        error = f"{label} {field} differs from static pyproject.toml declarations"
+        require(Counter(map(str, message.get_all(field, []))) == expected_values, error)
+        require(Counter(raw_values.get(field.lower(), [])) == expected_values, error)
     allowed = {field.lower() for field in expected} | {"name", "version"}
     require(all(field.lower() in allowed for field in message.keys()), f"{label} has unsupported headers")
     require(message.get_payload(decode=True) == profile.readme, f"{label} README description differs from the checkout")
@@ -342,12 +352,12 @@ def check_wheel(path, root, version, repo, sources, profile):
                     f"non-regular wheel member {member.orig_filename!r}")
             require(not member.flag_bits & 1, f"encrypted wheel member {member.orig_filename!r}")
         check_metadata(wheel.read(f"{info}/METADATA"), version, profile, "wheel metadata")
-        tags = message_from_bytes(wheel.read(f"{info}/WHEEL"), policy=policy.default)
-        require(tags.get_all("Generator") == [expected_wheel_generator(repo)],
-                "wheel generator does not match the pinned build backend")
-        require(tags.get_all("Wheel-Version") == ["1.0"] and tags.get_all("Tag") == ["py3-none-any"]
-                and tags.get_all("Root-Is-Purelib") == ["true"],
-                "wheel metadata must describe a universal pure-Python distribution")
+        wheel_profile = (
+            f"Wheel-Version: 1.0\nGenerator: {expected_wheel_generator(repo)}\n"
+            "Root-Is-Purelib: true\nTag: py3-none-any\n\n"
+        ).encode("ascii")
+        require(text_newlines(wheel.read(f"{info}/WHEEL"), "WHEEL metadata") == wheel_profile,
+                "WHEEL metadata or wheel generator differs from the pinned universal wheel profile")
         check_ini(wheel.read(f"{info}/entry_points.txt"), "console_scripts", {PROJECT: ENTRY_POINT},
                   "wheel entry points")
         require(wheel.read(f"{info}/top_level.txt").decode("ascii").splitlines() == [PROJECT],

@@ -34,7 +34,9 @@ visible on the registry before deciding how to recover. [PyPA's publishing guide
 ## Distribution contents
 
 The archive profile follows the pinned setuptools build backend in `pyproject.toml`.
-The wheel's generator field must report that exact version.
+The `WHEEL` file must match the four pinned backend headers for the universal
+pure-Python wheel, followed by an empty body. The generator field records the
+exact setuptools version. The guard accepts LF and CRLF line endings.
 
 The wheel contains regular files at the exact source paths for the `pipinggraph`
 Python modules, JSON schemas, four DEXPI resources and their source notice. The
@@ -80,7 +82,9 @@ declare `Apache-2.0 AND CC-BY-4.0`, the static author's name and address, the
 classifiers, versioned documentation and repository URLs from `pyproject.toml`.
 The Markdown package description must reproduce `README.md`. The guard accepts
 LF and CRLF line endings and checks folded headers without accepting duplicate
-scalar fields or any change to the description text. The DEXPI files retain
+scalar fields or any change to the description text. In machine fields, unfolding
+removes the continuation newline and preserves the existing whitespace. Encoded
+words and Unix mail envelopes are refused. The DEXPI files retain
 the adjacent notice identifying their origin and license.
 
 Run `python -m twine check --strict` on both admitted archives before release.

@@ -225,7 +225,7 @@ def make_distributions(repo, directory, *, wheel_edition=NORMALIZED, corrupt_sdi
                        sdist_headers=DEPENDENCY_HEADERS, egg_requirements=EGG_REQUIREMENTS,
                        wheel_edit=lambda value: value, sdist_edit=lambda value: value,
                        egg_metadata_edit=lambda value: value, metadata_newline="\n", citation=True,
-                       citation_edit=lambda value: value):
+                       citation_edit=lambda value: value, wheel_profile_edit=lambda value: value):
     directory.mkdir()
     dist_info = f"{DIST_ROOT}.dist-info"
     def release_metadata(version, headers):
@@ -241,9 +241,9 @@ def make_distributions(repo, directory, *, wheel_edition=NORMALIZED, corrupt_sdi
     sources.extend(Path(DEXPI + name) for name in (*DEXPI_ASSETS, "SOURCE.md"))
     wheel_files = {
         f"{dist_info}/METADATA": encode_metadata(wheel_metadata),
-        f"{dist_info}/WHEEL": (
+        f"{dist_info}/WHEEL": wheel_profile_edit(
             f"Wheel-Version: 1.0\nGenerator: setuptools ({generator})\n"
-            "Root-Is-Purelib: true\nTag: py3-none-any\n"
+            "Root-Is-Purelib: true\nTag: py3-none-any\n\n"
         ).encode(),
         f"{dist_info}/entry_points.txt": entry_points.encode(),
         f"{dist_info}/top_level.txt": b"pipinggraph\n",
@@ -473,6 +473,18 @@ def test_wheel_refuses_backend_version_different_from_manifest(repo):
     require_refusal(guard(repo, "artifacts", "--dist", str(directory)), "wheel generator")
 
 
+@pytest.mark.parametrize("edit", [
+    lambda value: value.replace("Wheel-Version: 1.0", "Wheel-Version: =?utf-8?q?1.0?="),
+    lambda value: value + "opaque payload\n",
+    lambda value: value.replace("\n\n", "\nUnreviewed-Field: present\n\n"),
+    lambda value: "From unreviewed\n" + value,
+])
+def test_refuses_syntax_outside_pinned_wheel_profile(repo, edit):
+    directory = repo.parent / "dist"
+    make_distributions(repo, directory, wheel_profile_edit=edit)
+    require_refusal(guard(repo, "artifacts", "--dist", str(directory)), "WHEEL metadata")
+
+
 @pytest.mark.parametrize("archive", ["wheel", "sdist"])
 @pytest.mark.parametrize(("original", "replacement", "field"), [
     ("Requires-Dist: engine-fixture==1.2.3\n", "Requires-Dist: engine-fixture==9.0\n", "Requires-Dist"),
@@ -516,12 +528,40 @@ def test_refuses_public_metadata_drift(repo, edit, original, replacement, field)
     require_refusal(guard(repo, "artifacts", "--dist", str(directory)), field)
 
 
+@pytest.mark.parametrize("edit", ["wheel_edit", "sdist_edit", "egg_metadata_edit"])
+@pytest.mark.parametrize(("original", "replacement", "reason"), [
+    ("Requires-Dist: engine-fixture==1.2.3\n",
+     "Requires-Dist: =?utf-8?q?engine-fixture=3D=3D1.2.3?=\n", "Requires-Dist"),
+    (f"Version: {NORMALIZED}\n", f"Version: =?utf-8?q?{NORMALIZED}?=\n", "distribution name or version"),
+    ("Summary: Synthetic release fixture\n", "Summary: =?utf-8?q?Synthetic_release_fixture?=\n", "Summary"),
+    ("Author-email: Release fixture <fixture@example.invalid>\n",
+     "Author-email: =?utf-8?q?Release_fixture_=3Cfixture=40example=2Einvalid=3E?=\n", "Author-email"),
+    ("Metadata-Version: 2.4\n", "From unreviewed\nMetadata-Version: 2.4\n", "Unix envelope"),
+])
+def test_refuses_message_syntax_outside_core_metadata(repo, edit, original, replacement, reason):
+    directory = repo.parent / "dist"
+    make_distributions(repo, directory, **{edit: lambda value: value.replace(original, replacement, 1)})
+    require_refusal(guard(repo, "artifacts", "--dist", str(directory)), reason)
+
+
 def test_accepts_crlf_and_legal_folding_without_changing_readme(repo):
     directory = repo.parent / "dist"
-    make_distributions(repo, directory, metadata_newline="\r\n",
-                       wheel_edit=lambda value: value.replace("Release fixture <", "Release fixture\n <", 1))
+
+    def fold_headers(value):
+        value = value.replace("Release fixture <", "Release fixture\n <", 1)
+        return value.replace("Apache-2.0 AND CC-BY-4.0", "Apache-2.0 AND\n CC-BY-4.0", 1)
+
+    make_distributions(repo, directory, metadata_newline="\r\n", wheel_edit=fold_headers,
+                       wheel_profile_edit=lambda value: value.replace("\n", "\r\n"))
     result = guard(repo, "artifacts", "--dist", str(directory))
     assert result.returncode == 0, result.stderr
+
+
+def test_refuses_extra_space_in_folded_machine_header(repo):
+    directory = repo.parent / "dist"
+    make_distributions(repo, directory, wheel_edit=lambda value: value.replace(
+        "Apache-2.0 AND CC-BY-4.0", "Apache-2.0 AND\n  CC-BY-4.0", 1))
+    require_refusal(guard(repo, "artifacts", "--dist", str(directory)), "License-Expression")
 
 
 def test_sdist_refuses_absent_citation(repo):
