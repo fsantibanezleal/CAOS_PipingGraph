@@ -6,6 +6,8 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
+from . import __version__
+
 
 def _read(path: Path):
     if path.stat().st_size > 15 * 1024**2:
@@ -39,7 +41,7 @@ def _write(path: Path, data: bytes):
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", action="version", version="pipinggraph 0.1.0")
+    parser.add_argument("--version", action="version", version=f"pipinggraph {__version__}")
     sub = parser.add_subparsers(dest="action", required=True)
     extract = sub.add_parser("extract", help="Extract actual vector PDF evidence from an explicit issue manifest.")
     extract.add_argument("--manifest", required=True, type=Path)

@@ -5,6 +5,7 @@ import pytest
 
 from pipinggraph.extraction import extract_documents
 from pipinggraph.matching import candidate_pairs, compare_revisions, connectivity, reconstruct
+from pipinggraph.schema import ContractError
 
 from fixtures import drawing, source_case, two_sheets
 
@@ -102,3 +103,108 @@ def test_trace_filter_and_revision_correspondence():
     comparison = compare_revisions(extract_documents(*first), extract_documents(*second), drawing_id="DWG-NATIVE")
     assert comparison["order"] == "unknown"
     assert comparison["alternatives"]
+
+
+
+@pytest.mark.parametrize("method", ["greedy", "global", "selective"])
+def test_floor_removes_bridge_before_partition_without_hiding_evidence(method):
+    graph = extract_documents(*two_sheets(2))
+    candidates = candidate_pairs(graph)
+    out_a, out_b = sorted({row["out_id"] for row in candidates})
+    in_a, in_b = sorted({row["in_id"] for row in candidates})
+    by_ports = {(row["out_id"], row["in_id"]): row for row in candidates}
+    utilities = {(out_a, in_a): 9, (out_b, in_b): 4, (out_a, in_b): 3, (out_b, in_a): 2}
+    scores = {by_ports[endpoints]["id"]: score for endpoints, score in utilities.items()}
+    unfloored = reconstruct(graph, method=method, scores=scores)
+    assert len(unfloored["inference"]["components"]) == 1
+    result = reconstruct(graph, method=method, scores=scores, minimum_utility=4)
+    assert len(result["inference"]["components"]) == 2
+    assert result["inference"]["minimum_utility_micro"] == 4_000_000
+    assert result["inference"]["objective_micro"] == 13_000_000
+    assert len(result["edges"]) == len(result["inference"]["matched_ids"]) == 2
+    for row in result["candidates"]:
+        id_pair = row["out_id"], row["in_id"]
+        assert row["evidence_ids"] == by_ports[id_pair]["evidence_ids"]
+        assert row["utility_micro"] == utilities[id_pair] * 1_000_000
+        assert row["eligible"] and row["qualifies"]
+        if utilities[id_pair] < 4:
+            assert row["status"] == "rejected" and row["reasons"] == ["utility-floor"]
+            assert not row["selected"] and row["component_id"] is None and row["margin_micro"] is None
+        else:
+            assert row["status"] == "proposed" and row["selected"] and row["component_id"]
+
+
+def test_floor_uses_pair_score_and_keeps_strict_epsilon_boundary():
+    graph = extract_documents(*two_sheets())
+    pair, = candidate_pairs(graph)
+    options = dict(scores={pair["id"]: 2.0000004}, unmatched=0.5, minimum_utility=2.00000049)
+    tied = reconstruct(graph, **options, epsilon=1)
+    assert tied["inference"]["minimum_utility_micro"] == 2_000_000
+    assert tied["candidates"][0]["status"] == "ambiguous"
+    assert tied["candidates"][0]["margin_micro"] == 1_000_000
+    assert tied["inference"]["witnesses"][0]["selected_ids"] == []
+    assert not tied["edges"]
+    below_epsilon = reconstruct(graph, **options, epsilon=0.9999994)
+    assert below_epsilon["candidates"][0]["status"] == "proposed"
+    just_above = reconstruct(graph, scores=options["scores"], minimum_utility=2.00000051)
+    assert just_above["inference"]["minimum_utility_micro"] == 2_000_001
+    assert just_above["candidates"][0]["reasons"] == ["utility-floor"]
+
+
+def test_intrinsic_failures_are_not_reclassified_by_floor():
+    first = drawing(annotations=("CONT UNKNOWN PROCESS DWG-B/S1 L-002",
+                                 "CONT OUT PROCESS ? L-001",
+                                 "CONT OUT PROCESS WRONG/S1 L-003"))
+    second = drawing(annotations=("CONT IN PROCESS DWG-A/S1 L-001",))
+    graph = extract_documents(*source_case(("DWG-A", "S1", "A", first), ("DWG-B", "S1", "B", second)))
+    legacy = reconstruct(graph)
+    with_floor = reconstruct(graph, minimum_utility=1000)
+    assert with_floor["candidates"] == legacy["candidates"]
+    reasons = {reason for row in with_floor["candidates"] for reason in row["reasons"]}
+    assert {"direction-unresolved", "reciprocal-reference-missing", "target-conflict"} <= reasons
+    assert "utility-floor" not in reasons
+
+
+@pytest.mark.parametrize(("floor", "micro"), [
+    (-1000, -1_000_000_000), (-0.0000005, 0), (0, 0), (0.0000005, 1), (1000, 1_000_000_000),
+])
+def test_valid_floor_bounds_and_signed_half_step(floor, micro):
+    graph = reconstruct(extract_documents(*two_sheets()), minimum_utility=floor)
+    assert graph["inference"]["minimum_utility_micro"] == micro
+
+
+@pytest.mark.parametrize("floor", [True, False, "1", float("nan"), float("inf"), -float("inf"),
+                                  1000.000001, -1000.000001, 10**400])
+def test_invalid_floor_refused_as_utility(floor):
+    with pytest.raises(ContractError) as error:
+        reconstruct(extract_documents(*two_sheets()), minimum_utility=floor)
+    assert error.value.code == "utility"
+
+
+
+def test_floor_partition_keeps_selected_first_certificate_solve_budget():
+    graph = extract_documents(*two_sheets(17))
+    candidates = candidate_pairs(graph)
+    outgoing = sorted({row["out_id"] for row in candidates})
+    incoming = sorted({row["in_id"] for row in candidates})
+    diagonal = set(zip(outgoing, incoming, strict=True))
+    scores = {
+        row["id"]: 8 if (row["out_id"], row["in_id"]) in diagonal else 1 for row in candidates
+    }
+    legacy = reconstruct(graph, scores=scores)
+    component, = legacy["inference"]["components"]
+    selected = set(legacy["inference"]["matched_ids"])
+    assert len(candidates) == 17 * 17 and len(selected) == 17
+    assert component["status"] == "undecided"
+    unselected = sorted(scores.keys() - selected)
+    assert {
+        row["id"] for row in legacy["candidates"] if "certificate-budget" in row["reasons"]
+    } == set(unselected[256 - len(selected):])
+    assert len(legacy["edges"]) == 17
+
+    partitioned = reconstruct(graph, scores=scores, minimum_utility=2)
+    assert len(partitioned["inference"]["components"]) == 17
+    assert all(row["status"] == "exact" for row in partitioned["inference"]["components"])
+    assert set(partitioned["inference"]["matched_ids"]) == selected
+    assert len(partitioned["edges"]) == 17
+    assert not any("certificate-budget" in row["reasons"] for row in partitioned["candidates"])

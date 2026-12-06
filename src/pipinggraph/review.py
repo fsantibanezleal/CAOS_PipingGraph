@@ -5,7 +5,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from threading import RLock
 
-from .schema import ContractError, content_hash, fingerprint, stable_id, validate_bundle, validate_contract
+from .schema import (
+    ContractError, EVIDENCE_GRAPH_FLOOR_VERSION, UTILITY_FLOOR_REASON,
+    content_hash, fingerprint, stable_id, validate_bundle, validate_contract,
+)
 
 DEXPI_PROFILE = "dexpi-2.0.1-process"
 
@@ -114,6 +117,8 @@ def _ports_for_claim(claim, candidates, ports, node_to_port, sheets) -> set[str]
 
 
 def _acceptance_check(graph, context, claim):
+    if graph["schema_version"] == EVIDENCE_GRAPH_FLOOR_VERSION and UTILITY_FLOOR_REASON in claim.get("reasons", ()):
+        raise ContractError("review-pair", "A candidate below the utility floor cannot be accepted")
     if "scope" in claim and (claim["direction"] != "forward" or claim["status"] == "rejected"):
         raise ContractError("review-claim", "Unresolved direction or a rejected association cannot be accepted")
     ports = {row["id"]: row for row in graph["connectors"]}
