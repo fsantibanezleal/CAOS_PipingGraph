@@ -9,7 +9,7 @@ from importlib.resources import files
 import json
 from math import floor, isfinite
 
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema_rs import validator_for
 
 VERSION = "1.0.0"
 EVIDENCE_GRAPH_FLOOR_VERSION = "1.1.0"
@@ -89,7 +89,7 @@ def contract_schema(name: str, *, version: str = VERSION) -> dict:
 
 @lru_cache(maxsize=len(_SCHEMA_RESOURCES))
 def _validator(name: str, version: str):
-    return Draft202012Validator(_schema(name, version), format_checker=FormatChecker())
+    return validator_for(_schema(name, version), validate_formats=True, offline=True)
 
 
 def validate_contract(name: str, record) -> None:
@@ -101,8 +101,8 @@ def validate_contract(name: str, record) -> None:
             raise ContractError("schema", "Unsupported evidence-graph schema_version")
     error = next(_validator(name, version).iter_errors(record), None)
     if error is not None:
-        location = ".".join(str(part) for part in error.absolute_path) or "<root>"
-        raise ContractError("schema", f"{name} at {location}: {error.message[:320]}")
+        location = ".".join(str(part) for part in error.instance_path) or "<root>"
+        raise ContractError("schema", f"{name} at {location}: {str(error)[:320]}")
 
 
 def identity(value: str) -> str:
@@ -313,10 +313,11 @@ def _validate_floor_disposition(row, require_reciprocity, minimum):
         raise ContractError("candidate-floor", "An admitted pair at or above the floor requires an assignment component")
 
 
-def _validate_inference(bundle, candidates, connectors, evidence, edges, sheets) -> None:
+def _validate_inference(bundle, candidates, connectors, evidence, edges, sheets, similarity_cache) -> list[dict]:
     from .matching import RULE_VERSION, _pair
 
     candidate_pairs = set()
+    canonical_pairs = []
     proposed = {}
     inference = bundle["inference"]
     minimum = None if inference is None else inference.get("minimum_utility_micro")
@@ -340,7 +341,8 @@ def _validate_inference(bundle, candidates, connectors, evidence, edges, sheets)
             raise ContractError("candidate-evidence", "Candidate must cite the two endpoint evidence records")
         if row["qualifies"] and not row["eligible"]:
             raise ContractError("candidate-eligibility", "Ineligible candidate cannot qualify")
-        expected = _pair(*sorted((a, b), key=lambda item: item["id"]), sheets)
+        expected = _pair(*sorted((a, b), key=lambda item: item["id"]), sheets, similarity_cache)
+        canonical_pairs.append(expected)
         fields = ("id", "out_id", "in_id", "eligible", "qualifies", "features")
         if any(row[field] != expected[field] for field in fields):
             raise ContractError("candidate-eligibility", "Candidate does not agree with witnessed direction, medium or destination")
@@ -372,7 +374,9 @@ def _validate_inference(bundle, candidates, connectors, evidence, edges, sheets)
     if inference is None:
         if candidates:
             raise ContractError("inference", "Candidate decisions require an inference record")
-        return
+        from .matching import _candidate_pairs
+
+        return _candidate_pairs(bundle, similarity_cache)
     matched = inference["matched_ids"]
     if len(matched) != len(set(matched)) or set(matched) != {item["id"] for item in candidates.values() if item["selected"]}:
         raise ContractError("assignment-membership", "Selected candidates disagree with the chosen matching")
@@ -430,6 +434,7 @@ def _validate_inference(bundle, candidates, connectors, evidence, edges, sheets)
         optimum = components[component]["optimum_micro"]
         if optimum is None or value != alternative["utility_micro"] or optimum - value != candidates[rejected]["margin_micro"]:
             raise ContractError("assignment-witness", "Alternative utilities must reproduce the claimed component margin")
+    return sorted(canonical_pairs, key=lambda row: row["id"])
 
 
 def base_signature(bundle: dict) -> str:
@@ -439,8 +444,10 @@ def base_signature(bundle: dict) -> str:
     return content_hash(base)
 
 
-def validate_bundle(bundle: dict, *, source_pdfs: dict[str, bytes] | None = None) -> dict:
-    """Load strict graph JSON and recompute source trust from supplied PDF bytes."""
+def _validated_bundle(bundle: dict, *, source_pdfs: dict[str, bytes] | None = None,
+                      similarity_cache: dict | None = None, copy_result: bool = True,
+                      shallow_result: bool = False) -> tuple[dict, list[dict]]:
+    """Validate a graph and return its canonical pairs for trusted internal reuse."""
     if isinstance(bundle, dict):
         if any(len(bundle.get(key, ())) > GRAPH_LIMIT for key in _ELEMENT_COLLECTIONS if isinstance(bundle.get(key), list)):
             raise ContractError("graph-limit", f"Evidence graph is limited to {GRAPH_LIMIT} elements")
@@ -463,8 +470,9 @@ def validate_bundle(bundle: dict, *, source_pdfs: dict[str, bytes] | None = None
     _validate_issue(bundle, sheets)
     _validate_evidence(evidence, sheets)
     _validate_entities(nodes, connectors, edges, evidence, sheets)
-    _validate_inference(bundle, candidates, connectors, evidence, edges, sheets)
-    result = deepcopy(bundle)
+    canonical_pairs = _validate_inference(bundle, candidates, connectors, evidence, edges, sheets,
+                                          similarity_cache if similarity_cache is not None else {})
+    result = dict(bundle) if shallow_result else deepcopy(bundle) if copy_result else bundle
     result["source_verification"] = {"status": "unverified", "verified_digests": []}
     if source_pdfs is not None:
         from .extraction import extract_documents
@@ -473,6 +481,12 @@ def validate_bundle(bundle: dict, *, source_pdfs: dict[str, bytes] | None = None
         if base_signature(replay) != base_signature(bundle):
             raise ContractError("source-evidence", "Evidence, claims or sheet frames do not match a replay of the PDF bytes")
         result["source_verification"] = replay["source_verification"]
+    return result, canonical_pairs
+
+
+def validate_bundle(bundle: dict, *, source_pdfs: dict[str, bytes] | None = None) -> dict:
+    """Load strict graph JSON and recompute source trust from supplied PDF bytes."""
+    result, _ = _validated_bundle(bundle, source_pdfs=source_pdfs)
     return result
 
 

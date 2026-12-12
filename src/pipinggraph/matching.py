@@ -8,7 +8,7 @@ from itertools import combinations
 from math import hypot
 
 from .schema import (
-    ContractError, EVIDENCE_GRAPH_FLOOR_VERSION, UTILITY_FLOOR_REASON, VERSION,
+    ContractError, EVIDENCE_GRAPH_FLOOR_VERSION, UTILITY_FLOOR_REASON, VERSION, _validated_bundle,
     identity, micro_utility, stable_id, validate_bundle,
 )
 
@@ -36,7 +36,7 @@ def _orient(first, second):
     return first, second
 
 
-def _pair(first, second, sheets):
+def _pair(first, second, sheets, similarity_cache=None):
     outward, inward = _orient(first, second)
     outer_sheet = sheets[outward["sheet_id"]]
     inner_sheet = sheets[inward["sheet_id"]]
@@ -69,8 +69,14 @@ def _pair(first, second, sheets):
     token_b = identity(line_b or inward["label"])
     # Ratcliff/Obershelp can depend on its argument order. Symmetric mean keeps
     # direction and source insertion order from changing this utility feature.
-    similarity = sum(SequenceMatcher(None, a, b, autojunk=False).ratio()
-                     for a, b in ((token_a, token_b), (token_b, token_a))) / 2
+    key = tuple(sorted((token_a, token_b)))
+    if similarity_cache is not None and key in similarity_cache:
+        similarity = similarity_cache[key]
+    else:
+        similarity = sum(SequenceMatcher(None, a, b, autojunk=False).ratio()
+                         for a, b in ((token_a, token_b), (token_b, token_a))) / 2
+        if similarity_cache is not None:
+            similarity_cache[key] = similarity
     return {
         "id": stable_id("pair", outward["id"], inward["id"]),
         "out_id": outward["id"], "in_id": inward["id"], "eligible": eligible, "qualifies": qualifies,
@@ -88,11 +94,11 @@ def _pair(first, second, sheets):
     }
 
 
-def _candidate_pairs(bundle):
+def _candidate_pairs(bundle, similarity_cache=None):
     sheets = {row["id"]: row for row in bundle["sheets"]}
     ports = sorted(bundle["connectors"], key=lambda row: row["id"])
     pairs = [
-        _pair(first, second, sheets) for first, second in combinations(ports, 2)
+        _pair(first, second, sheets, similarity_cache) for first, second in combinations(ports, 2)
         if first["sheet_id"] != second["sheet_id"]
     ]
     return sorted(pairs, key=lambda row: row["id"])
@@ -100,7 +106,9 @@ def _candidate_pairs(bundle):
 
 def candidate_pairs(bundle: dict) -> list[dict]:
     """Return canonical potential pairs, including hard exclusions and missing evidence."""
-    return _candidate_pairs(validate_bundle(bundle))
+    similarity_cache = {}
+    result, pairs = _validated_bundle(bundle, similarity_cache=similarity_cache, shallow_result=True)
+    return pairs if result["inference"] is None else _candidate_pairs(result, similarity_cache)
 
 
 def _default_utility(candidate):
@@ -329,11 +337,13 @@ def reconstruct(
     if epsilon < 0:
         raise ContractError("epsilon", "Ambiguity tolerance must be non-negative")
     minimum = None if minimum_utility is None else micro_utility(minimum_utility)
-    result = validate_bundle(bundle)
+    similarity_cache = {}
+    result, pairs = _validated_bundle(bundle, similarity_cache=similarity_cache, shallow_result=True)
+    if result["inference"] is not None:
+        pairs = _candidate_pairs(result, similarity_cache)
     result["schema_version"] = VERSION if minimum is None else EVIDENCE_GRAPH_FLOOR_VERSION
     result["edges"] = [row for row in result["edges"] if row["scope"] == "local"]
     ports = {row["id"]: row for row in result["connectors"]}
-    pairs = _candidate_pairs(result)
     penalties = _utility_inputs(pairs, ports, scores, unmatched)
     admitted = []
     for row in pairs:
@@ -373,7 +383,8 @@ def reconstruct(
     result["edges"].extend(
         continuation_edge(row, ports, method) for row in pairs if row["status"] == "proposed"
     )
-    return validate_bundle(result)
+    result, _ = _validated_bundle(result, similarity_cache=similarity_cache, copy_result=False)
+    return result
 
 
 def _frontier(claim_id, node, other, reason, evidence):

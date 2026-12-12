@@ -45,6 +45,16 @@ def test_symmetric_assignment_abstains_and_preserves_witnesses():
         assert witness["excluded_id"] not in witness["selected_ids"]
 
 
+def test_reconstruct_preserves_input_and_complete_candidate_set():
+    graph = extract_documents(*two_sheets(2))
+    original = deepcopy(graph)
+
+    result = reconstruct(graph)
+
+    assert graph == original
+    assert len(result["candidates"]) == len(candidate_pairs(graph)) == 2 * 2
+
+
 def test_exact_objective_and_exclusion_against_independent_oracle():
     sources, manifest = two_sheets(2)
     graph = extract_documents(sources, manifest)

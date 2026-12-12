@@ -5,7 +5,7 @@ from jsonschema import Draft202012Validator
 
 from pipinggraph.extraction import extract_documents, extract_pdf
 from pipinggraph.matching import reconstruct
-from pipinggraph.schema import ContractError, contract_schema, fingerprint, validate_bundle
+from pipinggraph.schema import ContractError, contract_schema, fingerprint, validate_bundle, validate_contract
 
 from fixtures import drawing, source_case, two_sheets
 
@@ -67,6 +67,19 @@ def test_rejects_dangling_nonfinite_and_invalid_geometry():
     altered["evidence"][0]["bbox"][2] = 1000
     with pytest.raises(ContractError):
         validate_bundle(altered)
+
+
+def test_compiled_validator_keeps_datetime_format_enforcement():
+    row = {
+        "id": "review-1", "claim_id": "claim-1", "claim_sha256": "a" * 64,
+        "graph_sha256": "b" * 64, "issue_sha256": "c" * 64, "profile": "local",
+        "actor": "reviewer", "reason": "source inspected", "timestamp": "2026-02-28T12:30:00Z",
+        "prior": "unreviewed", "decision": "accepted", "origin": "session",
+    }
+    validate_contract("review-log", {"schema_version": "1.0.0", "entries": [row]})
+    row["timestamp"] = "2026-02-30T12:30:00Z"
+    with pytest.raises(ContractError, match="review-log"):
+        validate_contract("review-log", {"schema_version": "1.0.0", "entries": [row]})
 
 
 def test_imported_inference_cannot_overstate_evidence_or_witness_utility():

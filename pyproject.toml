@@ -15,13 +15,13 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering",
 ]
-dependencies = ["networkx==3.7", "jsonschema==4.26.0"]
+dependencies = ["networkx==3.7", "jsonschema-rs==0.66.0"]
 
 [project.optional-dependencies]
 pdf = ["pdfplumber==0.11.11"]
 exchange = ["lxml==6.2.1"]
 science = ["numpy==2.5.5", "scikit-learn==1.9.1", "scipy==1.18.1", "reportlab==5.1.2", "pdfplumber==0.11.11"]
-dev = ["pytest==9.2.0", "build==1.6.1"]
+dev = ["pytest==9.2.0", "build==1.6.1", "jsonschema==4.26.0"]
 
 [project.scripts]
 pipinggraph = "pipinggraph.cli:main"
