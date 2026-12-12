@@ -313,11 +313,13 @@ def _validate_floor_disposition(row, require_reciprocity, minimum):
         raise ContractError("candidate-floor", "An admitted pair at or above the floor requires an assignment component")
 
 
-def _validate_inference(bundle, candidates, connectors, evidence, edges, sheets, similarity_cache) -> list[dict]:
+def _validate_inference(bundle, candidates, connectors, evidence, edges, sheets, similarity_cache,
+                        known_pairs=None) -> list[dict]:
     from .matching import RULE_VERSION, _pair
 
     candidate_pairs = set()
     canonical_pairs = []
+    known_by_id = {} if known_pairs is None else {row["id"]: row for row in known_pairs}
     proposed = {}
     inference = bundle["inference"]
     minimum = None if inference is None else inference.get("minimum_utility_micro")
@@ -341,7 +343,9 @@ def _validate_inference(bundle, candidates, connectors, evidence, edges, sheets,
             raise ContractError("candidate-evidence", "Candidate must cite the two endpoint evidence records")
         if row["qualifies"] and not row["eligible"]:
             raise ContractError("candidate-eligibility", "Ineligible candidate cannot qualify")
-        expected = _pair(*sorted((a, b), key=lambda item: item["id"]), sheets, similarity_cache)
+        expected = known_by_id.get(row["id"])
+        if expected is None:
+            expected = _pair(*sorted((a, b), key=lambda item: item["id"]), sheets, similarity_cache)
         canonical_pairs.append(expected)
         fields = ("id", "out_id", "in_id", "eligible", "qualifies", "features")
         if any(row[field] != expected[field] for field in fields):
@@ -446,7 +450,8 @@ def base_signature(bundle: dict) -> str:
 
 def _validated_bundle(bundle: dict, *, source_pdfs: dict[str, bytes] | None = None,
                       similarity_cache: dict | None = None, copy_result: bool = True,
-                      shallow_result: bool = False) -> tuple[dict, list[dict]]:
+                      shallow_result: bool = False, known_pairs: list[dict] | None = None
+                      ) -> tuple[dict, list[dict]]:
     """Validate a graph and return its canonical pairs for trusted internal reuse."""
     if isinstance(bundle, dict):
         if any(len(bundle.get(key, ())) > GRAPH_LIMIT for key in _ELEMENT_COLLECTIONS if isinstance(bundle.get(key), list)):
@@ -471,8 +476,13 @@ def _validated_bundle(bundle: dict, *, source_pdfs: dict[str, bytes] | None = No
     _validate_evidence(evidence, sheets)
     _validate_entities(nodes, connectors, edges, evidence, sheets)
     canonical_pairs = _validate_inference(bundle, candidates, connectors, evidence, edges, sheets,
-                                          similarity_cache if similarity_cache is not None else {})
-    result = dict(bundle) if shallow_result else deepcopy(bundle) if copy_result else bundle
+                                          similarity_cache if similarity_cache is not None else {}, known_pairs)
+    if shallow_result:
+        result = dict(bundle)
+    elif copy_result:
+        result = deepcopy(bundle)
+    else:
+        result = bundle
     result["source_verification"] = {"status": "unverified", "verified_digests": []}
     if source_pdfs is not None:
         from .extraction import extract_documents

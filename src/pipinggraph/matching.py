@@ -383,7 +383,8 @@ def reconstruct(
     result["edges"].extend(
         continuation_edge(row, ports, method) for row in pairs if row["status"] == "proposed"
     )
-    result, _ = _validated_bundle(result, similarity_cache=similarity_cache, copy_result=False)
+    result, _ = _validated_bundle(result, similarity_cache=similarity_cache, copy_result=False,
+                                  known_pairs=pairs)
     return result
 
 
