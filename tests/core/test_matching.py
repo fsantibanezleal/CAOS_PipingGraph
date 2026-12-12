@@ -4,8 +4,8 @@ from itertools import combinations
 import pytest
 
 from pipinggraph.extraction import extract_documents
-from pipinggraph.matching import candidate_pairs, compare_revisions, connectivity, reconstruct
-from pipinggraph.schema import ContractError
+from pipinggraph.matching import _pair_identity, candidate_pairs, compare_revisions, connectivity, reconstruct
+from pipinggraph.schema import ContractError, stable_id
 
 from fixtures import drawing, source_case, two_sheets
 
@@ -34,6 +34,13 @@ def test_wrong_drawing_is_not_overridden():
     assert result["candidates"][0]["status"] == "rejected"
 
 
+@pytest.mark.parametrize(("out_id", "in_id"), [
+    ("port-a-012345", "port-b-abcdef"), ("port/á", "port:quote'"),
+])
+def test_fast_pair_identity_is_byte_equal_to_canonical_json_hash(out_id, in_id):
+    assert _pair_identity(out_id, in_id) == stable_id("pair", out_id, in_id)
+
+
 def test_symmetric_assignment_abstains_and_preserves_witnesses():
     sources, manifest = two_sheets(2)
     graph = extract_documents(sources, manifest)
@@ -53,6 +60,16 @@ def test_reconstruct_preserves_input_and_complete_candidate_set():
 
     assert graph == original
     assert len(result["candidates"]) == len(candidate_pairs(graph)) == 2 * 2
+
+
+def test_complete_inferred_candidate_universe_is_reused_without_loss():
+    graph = reconstruct(extract_documents(*two_sheets(3)))
+    pairs = candidate_pairs(graph)
+
+    result = reconstruct(graph)
+
+    assert len(pairs) == 3 * 3
+    assert {row["id"] for row in result["candidates"]} == {row["id"] for row in pairs}
 
 
 def test_exact_objective_and_exclusion_against_independent_oracle():

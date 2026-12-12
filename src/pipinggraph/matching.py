@@ -9,7 +9,7 @@ from math import hypot
 
 from .schema import (
     ContractError, EVIDENCE_GRAPH_FLOOR_VERSION, UTILITY_FLOOR_REASON, VERSION, _validated_bundle,
-    identity, micro_utility, stable_id, validate_bundle,
+    digest, identity, micro_utility, stable_id, validate_bundle,
 )
 
 RULE_VERSION = "reciprocal-process-v1"
@@ -34,6 +34,14 @@ def _orient(first, second):
     if first["direction"] == "in" or (first["direction"] == "unknown" and second["direction"] == "out"):
         return second, first
     return first, second
+
+
+def _pair_identity(out_id, in_id):
+    parts = (out_id, in_id)
+    if all(value.isascii() and all(char.isalnum() or char in "-_" for char in value) for value in parts):
+        payload = b'["' + out_id.encode("ascii") + b'","' + in_id.encode("ascii") + b'"]'
+        return f"pair-{digest(payload)[:32]}"
+    return stable_id("pair", *parts)
 
 
 def _pair(first, second, sheets, similarity_cache=None):
@@ -78,7 +86,7 @@ def _pair(first, second, sheets, similarity_cache=None):
         if similarity_cache is not None:
             similarity_cache[key] = similarity
     return {
-        "id": stable_id("pair", outward["id"], inward["id"]),
+        "id": _pair_identity(outward["id"], inward["id"]),
         "out_id": outward["id"], "in_id": inward["id"], "eligible": eligible, "qualifies": qualifies,
         "status": "rejected" if hard else "unresolved" if unknown else "candidate",
         "utility_micro": None, "margin_micro": None, "selected": False,
@@ -104,11 +112,22 @@ def _candidate_pairs(bundle, similarity_cache=None):
     return sorted(pairs, key=lambda row: row["id"])
 
 
+def _cross_sheet_pair_count(ports):
+    per_sheet = defaultdict(int)
+    for row in ports:
+        per_sheet[row["sheet_id"]] += 1
+    total = len(ports)
+    same_sheet = sum(count * (count - 1) // 2 for count in per_sheet.values())
+    return total * (total - 1) // 2 - same_sheet
+
+
 def candidate_pairs(bundle: dict) -> list[dict]:
     """Return canonical potential pairs, including hard exclusions and missing evidence."""
     similarity_cache = {}
     result, pairs = _validated_bundle(bundle, similarity_cache=similarity_cache, shallow_result=True)
-    return pairs if result["inference"] is None else _candidate_pairs(result, similarity_cache)
+    if result["inference"] is None or len(pairs) == _cross_sheet_pair_count(result["connectors"]):
+        return pairs
+    return _candidate_pairs(result, similarity_cache)
 
 
 def _default_utility(candidate):
@@ -339,8 +358,13 @@ def reconstruct(
     minimum = None if minimum_utility is None else micro_utility(minimum_utility)
     similarity_cache = {}
     result, pairs = _validated_bundle(bundle, similarity_cache=similarity_cache, shallow_result=True)
-    if result["inference"] is not None:
+    if result["inference"] is not None and len(pairs) != _cross_sheet_pair_count(result["connectors"]):
         pairs = _candidate_pairs(result, similarity_cache)
+    canonical_pair_checks = [
+        {key: dict(row[key]) if key == "features" else row[key]
+         for key in ("id", "out_id", "in_id", "eligible", "qualifies", "features")}
+        for row in pairs
+    ]
     result["schema_version"] = VERSION if minimum is None else EVIDENCE_GRAPH_FLOOR_VERSION
     result["edges"] = [row for row in result["edges"] if row["scope"] == "local"]
     ports = {row["id"]: row for row in result["connectors"]}
@@ -384,7 +408,7 @@ def reconstruct(
         continuation_edge(row, ports, method) for row in pairs if row["status"] == "proposed"
     )
     result, _ = _validated_bundle(result, similarity_cache=similarity_cache, copy_result=False,
-                                  known_pairs=pairs)
+                                  known_pairs=canonical_pair_checks)
     return result
 
 
