@@ -67,6 +67,30 @@ def content_hash(value) -> str:
     return digest(json_bytes(_canonical(value)))
 
 
+def _ascii_escape_expansion(value) -> int:
+    if isinstance(value, str):
+        expansion = 0
+        for character in value:
+            codepoint = ord(character)
+            if codepoint == 0x7F:
+                expansion += 5
+            elif codepoint > 0x7F:
+                expansion += 4 if codepoint <= 0x7FF else 3 if codepoint <= 0xFFFF else 8
+        return expansion
+    if isinstance(value, dict):
+        return sum(_ascii_escape_expansion(key) + _ascii_escape_expansion(item) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return sum(_ascii_escape_expansion(item) for item in value)
+    return 0
+
+
+def content_hash_and_size(value) -> tuple[str, int]:
+    """Return the canonical hash and equivalent ensure-ASCII JSON character count."""
+    canonical = _canonical(value)
+    encoded = json_bytes(canonical)
+    return digest(encoded), len(encoded) + _ascii_escape_expansion(canonical)
+
+
 def stable_id(prefix: str, *parts) -> str:
     return f"{prefix}-{content_hash(parts)[:32]}"
 
