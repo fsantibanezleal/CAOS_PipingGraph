@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from difflib import SequenceMatcher
 from itertools import combinations
 from math import hypot
+from threading import RLock
 
 from .schema import (
     ContractError, EVIDENCE_GRAPH_FLOOR_VERSION, UTILITY_FLOOR_REASON, VERSION, _validated_bundle,
@@ -18,6 +19,9 @@ SOLVER_VERSION = "rectangular-hungarian-int-v1"
 _FORBIDDEN = 10**12
 _CERTIFICATE_OPERATIONS = 32_000_000
 _CERTIFICATE_SOLVES = 256
+_PAIR_CACHE_MAXSIZE = 32_768
+_PAIR_CACHE = OrderedDict()
+_PAIR_CACHE_LOCK = RLock()
 
 
 def _reference(target, sheet) -> int:
@@ -44,7 +48,45 @@ def _pair_identity(out_id, in_id):
     return stable_id("pair", *parts)
 
 
+def _pair_inputs(port, sheet):
+    target = port["target"]
+    return (
+        port["id"], port["direction"],
+        None if target is None else (target["drawing_id"], target["sheet_label"], target["revision"]),
+        port["medium"], port["continuation"], port["line_id"], port["label"],
+        tuple(port["evidence_ids"]), port["sheet_id"],
+        sheet["drawing_id"], sheet["sheet_label"], sheet["revision"], sheet["source_sha256"],
+    )
+
+
+def _clone_pair(row):
+    return {**row, "features": row["features"].copy(), "evidence_ids": list(row["evidence_ids"]),
+            "reasons": list(row["reasons"])}
+
+
 def _pair(first, second, sheets, similarity_cache=None):
+    outward, inward = _orient(first, second)
+    key = (_pair_inputs(outward, sheets[outward["sheet_id"]]),
+           _pair_inputs(inward, sheets[inward["sheet_id"]]))
+    with _PAIR_CACHE_LOCK:
+        cached = _PAIR_CACHE.get(key)
+        if cached is not None:
+            _PAIR_CACHE.move_to_end(key)
+            return _clone_pair(cached)
+    computed = _compute_pair(outward, inward, sheets, similarity_cache)
+    with _PAIR_CACHE_LOCK:
+        cached = _PAIR_CACHE.get(key)
+        if cached is None:
+            _PAIR_CACHE[key] = _clone_pair(computed)
+            while len(_PAIR_CACHE) > _PAIR_CACHE_MAXSIZE:
+                _PAIR_CACHE.popitem(last=False)
+        else:
+            _PAIR_CACHE.move_to_end(key)
+            computed = _clone_pair(cached)
+    return computed
+
+
+def _compute_pair(first, second, sheets, similarity_cache=None):
     outward, inward = _orient(first, second)
     outer_sheet = sheets[outward["sheet_id"]]
     inner_sheet = sheets[inward["sheet_id"]]

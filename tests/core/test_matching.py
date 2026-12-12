@@ -4,6 +4,7 @@ from itertools import combinations
 import pytest
 
 from pipinggraph.extraction import extract_documents
+from pipinggraph import matching
 from pipinggraph.matching import _pair_identity, candidate_pairs, compare_revisions, connectivity, reconstruct
 from pipinggraph.schema import ContractError, stable_id
 
@@ -70,6 +71,39 @@ def test_complete_inferred_candidate_universe_is_reused_without_loss():
 
     assert len(pairs) == 3 * 3
     assert {row["id"] for row in result["candidates"]} == {row["id"] for row in pairs}
+
+
+def test_canonical_pair_cache_is_bounded_and_returns_mutation_isolated_rows(monkeypatch):
+    graph = extract_documents(*two_sheets(2))
+    matching._PAIR_CACHE.clear()
+    monkeypatch.setattr(matching, "_PAIR_CACHE_MAXSIZE", 2)
+    original_compute = matching._compute_pair
+    calls = 0
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_compute(*args, **kwargs)
+
+    monkeypatch.setattr(matching, "_compute_pair", counted)
+    first = candidate_pairs(graph)
+    assert calls == 4
+    first[0]["features"]["label_similarity"] = -1
+    first[0]["evidence_ids"].clear()
+    second = candidate_pairs(graph)
+    assert calls == 8  # the two-entry LRU evicted earlier pair inputs
+    assert len(matching._PAIR_CACHE) == 2
+    assert all(row["features"]["label_similarity"] >= 0 for row in second)
+    assert all(row["evidence_ids"] for row in second)
+
+
+def test_pair_cache_key_cannot_reuse_same_ids_after_semantic_mutation():
+    graph = reconstruct(extract_documents(*two_sheets()))
+    tampered = deepcopy(graph)
+    tampered["connectors"][0]["medium"] = "signal"
+
+    with pytest.raises(ContractError, match="Candidate does not agree"):
+        reconstruct(tampered)
 
 
 def test_exact_objective_and_exclusion_against_independent_oracle():
