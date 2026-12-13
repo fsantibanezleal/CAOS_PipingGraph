@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from difflib import SequenceMatcher
 from itertools import combinations
 from math import hypot
+from threading import RLock
 
 from .schema import (
-    ContractError, EVIDENCE_GRAPH_FLOOR_VERSION, UTILITY_FLOOR_REASON, VERSION,
-    identity, micro_utility, stable_id, validate_bundle,
+    ContractError, EVIDENCE_GRAPH_FLOOR_VERSION, UTILITY_FLOOR_REASON, VERSION, _validated_bundle,
+    digest, identity, micro_utility, stable_id, validate_bundle,
 )
 
 RULE_VERSION = "reciprocal-process-v1"
@@ -18,6 +19,9 @@ SOLVER_VERSION = "rectangular-hungarian-int-v1"
 _FORBIDDEN = 10**12
 _CERTIFICATE_OPERATIONS = 32_000_000
 _CERTIFICATE_SOLVES = 256
+_PAIR_CACHE_MAXSIZE = 32_768
+_PAIR_CACHE = OrderedDict()
+_PAIR_CACHE_LOCK = RLock()
 
 
 def _reference(target, sheet) -> int:
@@ -36,7 +40,53 @@ def _orient(first, second):
     return first, second
 
 
-def _pair(first, second, sheets):
+def _pair_identity(out_id, in_id):
+    parts = (out_id, in_id)
+    if all(value.isascii() and all(char.isalnum() or char in "-_" for char in value) for value in parts):
+        payload = b'["' + out_id.encode("ascii") + b'","' + in_id.encode("ascii") + b'"]'
+        return f"pair-{digest(payload)[:32]}"
+    return stable_id("pair", *parts)
+
+
+def _pair_inputs(port, sheet):
+    target = port["target"]
+    return (
+        port["id"], port["direction"],
+        None if target is None else (target["drawing_id"], target["sheet_label"], target["revision"]),
+        port["medium"], port["continuation"], port["line_id"], port["label"],
+        tuple(port["evidence_ids"]), port["sheet_id"],
+        sheet["drawing_id"], sheet["sheet_label"], sheet["revision"], sheet["source_sha256"],
+    )
+
+
+def _clone_pair(row):
+    return {**row, "features": row["features"].copy(), "evidence_ids": list(row["evidence_ids"]),
+            "reasons": list(row["reasons"])}
+
+
+def _pair(first, second, sheets, similarity_cache=None):
+    outward, inward = _orient(first, second)
+    key = (_pair_inputs(outward, sheets[outward["sheet_id"]]),
+           _pair_inputs(inward, sheets[inward["sheet_id"]]))
+    with _PAIR_CACHE_LOCK:
+        cached = _PAIR_CACHE.get(key)
+        if cached is not None:
+            _PAIR_CACHE.move_to_end(key)
+            return _clone_pair(cached)
+    computed = _compute_pair(outward, inward, sheets, similarity_cache)
+    with _PAIR_CACHE_LOCK:
+        cached = _PAIR_CACHE.get(key)
+        if cached is None:
+            _PAIR_CACHE[key] = _clone_pair(computed)
+            while len(_PAIR_CACHE) > _PAIR_CACHE_MAXSIZE:
+                _PAIR_CACHE.popitem(last=False)
+        else:
+            _PAIR_CACHE.move_to_end(key)
+            computed = _clone_pair(cached)
+    return computed
+
+
+def _compute_pair(first, second, sheets, similarity_cache=None):
     outward, inward = _orient(first, second)
     outer_sheet = sheets[outward["sheet_id"]]
     inner_sheet = sheets[inward["sheet_id"]]
@@ -69,10 +119,16 @@ def _pair(first, second, sheets):
     token_b = identity(line_b or inward["label"])
     # Ratcliff/Obershelp can depend on its argument order. Symmetric mean keeps
     # direction and source insertion order from changing this utility feature.
-    similarity = sum(SequenceMatcher(None, a, b, autojunk=False).ratio()
-                     for a, b in ((token_a, token_b), (token_b, token_a))) / 2
+    key = tuple(sorted((token_a, token_b)))
+    if similarity_cache is not None and key in similarity_cache:
+        similarity = similarity_cache[key]
+    else:
+        similarity = sum(SequenceMatcher(None, a, b, autojunk=False).ratio()
+                         for a, b in ((token_a, token_b), (token_b, token_a))) / 2
+        if similarity_cache is not None:
+            similarity_cache[key] = similarity
     return {
-        "id": stable_id("pair", outward["id"], inward["id"]),
+        "id": _pair_identity(outward["id"], inward["id"]),
         "out_id": outward["id"], "in_id": inward["id"], "eligible": eligible, "qualifies": qualifies,
         "status": "rejected" if hard else "unresolved" if unknown else "candidate",
         "utility_micro": None, "margin_micro": None, "selected": False,
@@ -88,19 +144,32 @@ def _pair(first, second, sheets):
     }
 
 
-def _candidate_pairs(bundle):
+def _candidate_pairs(bundle, similarity_cache=None):
     sheets = {row["id"]: row for row in bundle["sheets"]}
     ports = sorted(bundle["connectors"], key=lambda row: row["id"])
     pairs = [
-        _pair(first, second, sheets) for first, second in combinations(ports, 2)
+        _pair(first, second, sheets, similarity_cache) for first, second in combinations(ports, 2)
         if first["sheet_id"] != second["sheet_id"]
     ]
     return sorted(pairs, key=lambda row: row["id"])
 
 
+def _cross_sheet_pair_count(ports):
+    per_sheet = defaultdict(int)
+    for row in ports:
+        per_sheet[row["sheet_id"]] += 1
+    total = len(ports)
+    same_sheet = sum(count * (count - 1) // 2 for count in per_sheet.values())
+    return total * (total - 1) // 2 - same_sheet
+
+
 def candidate_pairs(bundle: dict) -> list[dict]:
     """Return canonical potential pairs, including hard exclusions and missing evidence."""
-    return _candidate_pairs(validate_bundle(bundle))
+    similarity_cache = {}
+    result, pairs = _validated_bundle(bundle, similarity_cache=similarity_cache, shallow_result=True)
+    if result["inference"] is None or len(pairs) == _cross_sheet_pair_count(result["connectors"]):
+        return pairs
+    return _candidate_pairs(result, similarity_cache)
 
 
 def _default_utility(candidate):
@@ -329,11 +398,18 @@ def reconstruct(
     if epsilon < 0:
         raise ContractError("epsilon", "Ambiguity tolerance must be non-negative")
     minimum = None if minimum_utility is None else micro_utility(minimum_utility)
-    result = validate_bundle(bundle)
+    similarity_cache = {}
+    result, pairs = _validated_bundle(bundle, similarity_cache=similarity_cache, shallow_result=True)
+    if result["inference"] is not None and len(pairs) != _cross_sheet_pair_count(result["connectors"]):
+        pairs = _candidate_pairs(result, similarity_cache)
+    canonical_pair_checks = [
+        {key: dict(row[key]) if key == "features" else row[key]
+         for key in ("id", "out_id", "in_id", "eligible", "qualifies", "features")}
+        for row in pairs
+    ]
     result["schema_version"] = VERSION if minimum is None else EVIDENCE_GRAPH_FLOOR_VERSION
     result["edges"] = [row for row in result["edges"] if row["scope"] == "local"]
     ports = {row["id"]: row for row in result["connectors"]}
-    pairs = _candidate_pairs(result)
     penalties = _utility_inputs(pairs, ports, scores, unmatched)
     admitted = []
     for row in pairs:
@@ -373,7 +449,9 @@ def reconstruct(
     result["edges"].extend(
         continuation_edge(row, ports, method) for row in pairs if row["status"] == "proposed"
     )
-    return validate_bundle(result)
+    result, _ = _validated_bundle(result, similarity_cache=similarity_cache, copy_result=False,
+                                  known_pairs=canonical_pair_checks)
+    return result
 
 
 def _frontier(claim_id, node, other, reason, evidence):
