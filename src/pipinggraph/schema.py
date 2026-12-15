@@ -69,6 +69,8 @@ def content_hash(value) -> str:
 
 def _ascii_escape_expansion(value) -> int:
     if isinstance(value, str):
+        if value.isascii():
+            return 0
         expansion = 0
         for character in value:
             codepoint = ord(character)
