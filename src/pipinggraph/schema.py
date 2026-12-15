@@ -71,10 +71,13 @@ def content_hash_and_size(value) -> tuple[str, int]:
     """Return the canonical hash and equivalent ensure-ASCII JSON character count."""
     canonical = _canonical(value)
     encoded = json_bytes(canonical)
-    ascii_json = json.dumps(
-        canonical, allow_nan=False, ensure_ascii=True, sort_keys=True, separators=(",", ":"),
-    )
-    return digest(encoded), len(ascii_json)
+    if encoded.isascii():
+        ascii_size = len(encoded)
+    else:
+        ascii_size = len(json.dumps(
+            canonical, allow_nan=False, ensure_ascii=True, sort_keys=True, separators=(",", ":"),
+        ))
+    return digest(encoded), ascii_size
 
 
 def stable_id(prefix: str, *parts) -> str:
