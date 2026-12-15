@@ -42,6 +42,21 @@ def test_hash_and_size_share_canonical_bytes_and_match_ascii_json_length(value):
     assert content_hash_and_size(value) == (content_hash(value), expected_size)
 
 
+def test_ascii_hash_size_skips_duplicate_json_serialization(monkeypatch):
+    import pipinggraph.schema as schema
+
+    calls = []
+    original = schema.json.dumps
+
+    def observed(*args, **kwargs):
+        calls.append(kwargs.get("ensure_ascii"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(schema.json, "dumps", observed)
+    content_hash_and_size({"line": "P-101", "revision": "A"})
+    assert calls and all(value is False for value in calls)
+
+
 def test_missing_or_conflicting_active_identity_rejected():
     sources, manifest = two_sheets()
     manifest["sheets"].append({**manifest["sheets"][0], "revision": "B"})
