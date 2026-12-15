@@ -5,6 +5,7 @@
 ### Performance
 
 - Skip per-character ASCII escape accounting for strings that contain only ASCII, preserving canonical hashes and ensure-ASCII size accounting while avoiding a Python character scan on the common case.
+- Compute ensure-ASCII JSON size with the standard encoder after canonicalization, avoiding a second Python-level traversal of every graph string.
 
 ## [0.02.001] - 2026-12-06
 
