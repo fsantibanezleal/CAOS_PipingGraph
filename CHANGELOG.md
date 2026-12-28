@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.02.006] - 2026-12-28
+
+### Fixed
+
+- Normalize wheel member permissions before release checksum admission across host filesystems.
+
 ## [0.02.005] - 2026-12-28
 
 ### Changed
