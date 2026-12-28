@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pipinggraph"
-version = "0.2.4"
+version = "0.2.5"
 description = "Source-bound engineering diagram evidence and selective continuation inference"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -28,7 +28,7 @@ pipinggraph = "pipinggraph.cli:main"
 
 [project.urls]
 Repository = "https://github.com/fsantibanezleal/CAOS_PipingGraph"
-Documentation = "https://github.com/fsantibanezleal/CAOS_PipingGraph/tree/v0.02.004/docs"
+Documentation = "https://github.com/fsantibanezleal/CAOS_PipingGraph/tree/v0.02.005/docs"
 Issues = "https://github.com/fsantibanezleal/CAOS_PipingGraph/issues"
 Releases = "https://github.com/fsantibanezleal/CAOS_PipingGraph/releases"
 

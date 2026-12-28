@@ -2,7 +2,7 @@ cff-version: "1.2.0"
 message: "If you use PipingGraph in research, cite the software version listed here. Apache-2.0 covers the code. Bundled DEXPI 2.0.1 assets retain CC BY 4.0 and their own attribution."
 title: PipingGraph
 type: software
-version: "0.02.004"
+version: "0.02.005"
 authors:
   - given-names: Felipe
     family-names: Santibanez-Leal
