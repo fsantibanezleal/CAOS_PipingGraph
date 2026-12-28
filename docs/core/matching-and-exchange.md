@@ -52,3 +52,16 @@ The scope is native DEXPI 2.0.1 process connectivity with a bounded conceptual m
 Use `required_claim_ids` only for explicit partial exchange scopes. Reviewable diagnostic graphs and partial XML candidates can be useful during handover even when an engineering exchange is blocked. These files cannot certify DEXPI implementation completeness, CAD graphics compatibility or actual plant connectivity. [Official DEXPI 2.0.1 specification](https://dexpi.org/specification/2.0.1/html/), [official property model](https://dexpi.org/specification/2.0.1/html/models/Plant/Piping/PipingConnection.html), [official reference P&ID](https://dexpi.org/specification/2.0.1/html/appendix/reference_pid.html)
 
 The resource version and CC BY 4.0 notices are in `src/pipinggraph/schemas/dexpi/SOURCE.md`. Instance XML is parsed without DTDs, entity expansion, external resource lookup or remote model requests. Only the locally bundled official XSD, verified by its pinned digest, uses its own internal notation declarations. The supported profile is narrower than the official model. Other class families, legacy Proteus XML, graphics and vendor interoperability remain outside verified support.
+
+## Owned reconstruction snapshots
+
+`reconstruct` validates both the input and generated graph. A service that
+already owns an unchanged graph returned by a validated engine operation can
+use `reconstruct_owned` under its exclusive workspace lock. This skips only
+the repeated input validation. The complete output is still validated and
+source verification remains unverified until the normal source replay.
+
+Do not use the owned path for imported, externally modified, shared mutable or
+untrusted graphs. After a review or import, obtain a new validated graph
+through the standard API before using the owned path. The caller remains
+responsible for ownership and invalidating access after mutation.
