@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.02.002] - 2026-12-28
+
+### Added
+
+- Add an owned-snapshot reconstruction entry point that reuses prior input validation while fully validating generated output. External inputs continue through the full validation path.
+
 ## [0.02.001] - 2026-12-06
 
 This date records the candidate changes. Publication is recorded on the repository release page.
