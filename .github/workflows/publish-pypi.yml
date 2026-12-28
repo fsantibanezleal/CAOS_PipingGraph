@@ -46,6 +46,7 @@ jobs:
           smoke="$RUNNER_TEMP/pipinggraph-smoke"
           mkdir "$dist" "$smoke"
           python -m build --outdir "$dist"
+          python -I scripts/normalize_wheel.py "$dist"/pipinggraph-*-py3-none-any.whl
           (cd "$dist" && sha256sum --check --strict "$GITHUB_WORKSPACE/release/wheel.sha256")
           python -I scripts/check_release.py artifacts --repo "$GITHUB_WORKSPACE" --dist "$dist" \
             > "$RUNNER_TEMP/pipinggraph-checksums.txt"
