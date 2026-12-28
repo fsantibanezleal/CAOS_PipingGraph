@@ -4,4 +4,4 @@ The graph is a review hypothesis. Solver certificates concern the recorded
 candidate model and objective; they are not engineering approval.
 """
 
-__version__ = "0.02.005"
+__version__ = "0.02.006"

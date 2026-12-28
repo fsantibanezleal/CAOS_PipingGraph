@@ -31,7 +31,7 @@ concurrent runs for the same release ref. PyPI uploads reject existing filenames
 If an upload fails after one file has arrived, inspect the files and attestations already
 visible on the registry before deciding how to recover. [PyPA's publishing guide](https://packaging.python.org/en/latest/guides/publishing-package-distribution-releases-using-github-actions-ci-cd-workflows/)
 
-The release build sets `SOURCE_DATE_EPOCH=1704067200` and checks the wheel against `release/wheel.sha256` before upload. This digest binds the published wheel to the independently built Linux candidate used for downstream admission. For each new version, rebuild from a clean Git archive with the pinned build backend and this epoch, compare two independent builds, and update the digest before release. A digest mismatch stops publication.
+The release workflow first normalizes wheel ZIP permissions with scripts/normalize_wheel.py. The release build sets `SOURCE_DATE_EPOCH=1704067200` and checks the wheel against `release/wheel.sha256` before upload. This digest binds the published wheel to the independently built Linux candidate used for downstream admission. For each new version, rebuild from a clean Git archive with the pinned build backend and this epoch, compare two independent builds, and update the digest before release. A digest mismatch stops publication.
 
 ## Distribution contents
 
