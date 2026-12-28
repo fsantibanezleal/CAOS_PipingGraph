@@ -118,6 +118,11 @@ def _validator(name: str, version: str):
 
 def validate_contract(name: str, record) -> None:
     json_bytes(record)
+    _validate_schema(name, record)
+
+
+def _validate_schema(name: str, record) -> None:
+    """Validate structure after the caller has established finite UTF-8 JSON."""
     version = VERSION
     if name == "evidence-graph" and isinstance(record, dict):
         version = record.get("schema_version", VERSION)
@@ -474,7 +479,8 @@ def base_signature(bundle: dict) -> str:
 
 def _validated_bundle(bundle: dict, *, source_pdfs: dict[str, bytes] | None = None,
                       similarity_cache: dict | None = None, copy_result: bool = True,
-                      shallow_result: bool = False, known_pairs: list[dict] | None = None
+                      shallow_result: bool = False, known_pairs: list[dict] | None = None,
+                      generated_from_validated: bool = False,
                       ) -> tuple[dict, list[dict]]:
     """Validate a graph and return its canonical pairs for trusted internal reuse."""
     if isinstance(bundle, dict):
@@ -483,7 +489,10 @@ def _validated_bundle(bundle: dict, *, source_pdfs: dict[str, bytes] | None = No
         ports = bundle.get("connectors")
         if isinstance(ports, list) and len(ports) > CONNECTOR_LIMIT:
             raise ContractError("connector-limit", f"At most {CONNECTOR_LIMIT} continuation endpoints are admitted")
-    validate_contract("evidence-graph", bundle)
+    if generated_from_validated:
+        _validate_schema("evidence-graph", bundle)
+    else:
+        validate_contract("evidence-graph", bundle)
     if sum(len(bundle[key]) for key in _ELEMENT_COLLECTIONS) > GRAPH_LIMIT:
         raise ContractError("graph-limit", f"Evidence graph is limited to {GRAPH_LIMIT} elements")
     sheets = index(bundle["sheets"], "sheet")
