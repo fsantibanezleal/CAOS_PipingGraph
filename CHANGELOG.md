@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.02.004] - 2026-12-28
+
+### Changed
+
+- Reuse validated source-pair structure for exclusively owned reconstruction while validating generated decisions and certificates.
+
 ## [0.02.003] - 2026-12-28
 
 ### Added

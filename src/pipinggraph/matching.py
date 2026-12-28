@@ -10,7 +10,7 @@ from threading import RLock
 
 from .schema import (
     ContractError, EVIDENCE_GRAPH_FLOOR_VERSION, UTILITY_FLOOR_REASON, VERSION, _validated_bundle,
-    digest, identity, micro_utility, stable_id, validate_bundle,
+    digest, identity, json_bytes, micro_utility, stable_id, validate_bundle,
 )
 
 RULE_VERSION = "reciprocal-process-v1"
@@ -413,6 +413,7 @@ def reconstruct_owned(
 
 
 _PREPARED_TOKEN = object()
+_DYNAMIC_FIELDS = frozenset(("schema_version", "source_verification", "inference", "candidates", "edges"))
 
 
 class PreparedReconstruction:
@@ -427,6 +428,9 @@ class PreparedReconstruction:
             raise TypeError("Use prepare_owned_reconstruction")
         self._sheets = bundle["sheets"]
         self._connectors = bundle["connectors"]
+        self._source_digest = digest(json_bytes([self._sheets, self._connectors]))
+        self._static = {key: value for key, value in bundle.items() if key not in _DYNAMIC_FIELDS}
+        self._local_edges = tuple(edge for edge in bundle["edges"] if edge["scope"] == "local")
         self._pairs = pairs
 
 
@@ -444,10 +448,17 @@ def reconstruct_prepared_owned(
     epsilon: float = 0.0, require_reciprocity: bool = True, minimum_utility: float | None = None,
 ) -> dict:
     """Recompute and fully validate output using owned source-derived pair templates."""
-    if not isinstance(prepared, PreparedReconstruction) or (
-        bundle.get("sheets") is not prepared._sheets or bundle.get("connectors") is not prepared._connectors
+    if not isinstance(prepared, PreparedReconstruction) or any(
+        bundle.get(key) is not value for key, value in prepared._static.items()
     ):
         raise ContractError("prepared-source", "Prepared pairs require the same owned source snapshot")
+    if digest(json_bytes([bundle["sheets"], bundle["connectors"]])) != prepared._source_digest:
+        raise ContractError("prepared-source", "Prepared pairs require unchanged source sheets and connectors")
+    local_edges = tuple(edge for edge in bundle["edges"] if edge["scope"] == "local")
+    if len(local_edges) != len(prepared._local_edges) or any(
+        left is not right for left, right in zip(local_edges, prepared._local_edges)
+    ):
+        raise ContractError("prepared-source", "Prepared pairs require the same owned local edges")
     return _reconstruct(bundle, method=method, scores=scores, unmatched=unmatched, epsilon=epsilon,
                         require_reciprocity=require_reciprocity, minimum_utility=minimum_utility,
                         owned=True, prepared=prepared)
@@ -474,7 +485,7 @@ def _reconstruct(
         result, pairs = _validated_bundle(bundle, similarity_cache=similarity_cache, shallow_result=True)
     if result["inference"] is not None and len(pairs) != _cross_sheet_pair_count(result["connectors"]):
         pairs = _candidate_pairs(result, similarity_cache)
-    canonical_pair_checks = [
+    canonical_pair_checks = None if prepared is not None else [
         {key: dict(row[key]) if key == "features" else row[key]
          for key in ("id", "out_id", "in_id", "eligible", "qualifies", "features")}
         for row in pairs
@@ -522,7 +533,8 @@ def _reconstruct(
         continuation_edge(row, ports, method) for row in pairs if row["status"] == "proposed"
     )
     result, _ = _validated_bundle(result, similarity_cache=similarity_cache, copy_result=False,
-                                  known_pairs=canonical_pair_checks, generated_from_validated=prepared is not None)
+                                  known_pairs=canonical_pair_checks, generated_from_validated=prepared is not None,
+                                  prepared_static=prepared is not None)
     return result
 
 
