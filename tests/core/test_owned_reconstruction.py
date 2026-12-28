@@ -4,7 +4,7 @@ import pytest
 
 from pipinggraph.extraction import extract_documents
 from pipinggraph.matching import prepare_owned_reconstruction, reconstruct, reconstruct_owned, reconstruct_prepared_owned
-from pipinggraph.schema import ContractError
+from pipinggraph.schema import ContractError, validate_bundle
 from fixtures import two_sheets
 
 
@@ -36,6 +36,7 @@ def test_prepared_reconstruction_matches_and_isolates_output(method, epsilon, fl
     options = dict(method=method, epsilon=epsilon, unmatched=0.025, minimum_utility=floor)
     result = reconstruct_prepared_owned(graph, prepared, **options)
     assert result == reconstruct_owned(graph, **options)
+    assert validate_bundle(result) == result
     assert graph == before
     if result["candidates"]:
         result["candidates"][0]["features"]["reciprocal"] = -1
@@ -59,4 +60,12 @@ def test_prepared_reconstruction_still_checks_generated_structure():
     prepared = prepare_owned_reconstruction(graph)
     graph["nodes"][0]["sheet_id"] = "missing-sheet"
     with pytest.raises(ContractError):
+        reconstruct_prepared_owned(graph, prepared)
+
+
+def test_prepared_reconstruction_rejects_in_place_source_change():
+    graph = reconstruct(extract_documents(*two_sheets()))
+    prepared = prepare_owned_reconstruction(graph)
+    graph["connectors"][0]["label"] += " changed"
+    with pytest.raises(ContractError, match="unchanged source"):
         reconstruct_prepared_owned(graph, prepared)

@@ -69,8 +69,8 @@ responsible for ownership and invalidating access after mutation.
 For repeated policies on one source, `prepare_owned_reconstruction` validates
 the initial graph and retains canonical source-derived pair templates.
 `reconstruct_prepared_owned` requires the identical sheet and connector objects
-and clones mutable pair fields before solving. It validates generated schema,
-references, decisions and certificates on every call. The finite UTF-8 JSON
+and clones mutable pair fields before solving. A digest also detects in-place changes to those source objects. The generated path inherits static pair identity and evidence from the validated templates; it validates generated schema,
+references, decisions and certificates on every call. All source issue, evidence and entity checks still run. The public validation path checks every pair independently. The finite UTF-8 JSON
 check is inherited from the validated owned source and bounded generated values,
 so the output avoids a second full serialization solely for that check. The
 caller must preserve exclusive ownership of the entire graph and discard the
