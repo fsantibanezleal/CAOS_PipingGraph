@@ -369,10 +369,10 @@ def continuation_edge(candidate, ports, method):
     }
 
 
-def _utility_inputs(pairs, ports, scores, unmatched):
+def _utility_inputs(pairs, ports, scores, unmatched, prepared_defaults=None):
     if scores is None:
         scores = {}
-    if not isinstance(scores, dict) or scores.keys() - {row["id"] for row in pairs}:
+    if not isinstance(scores, dict) or (scores and scores.keys() - {row["id"] for row in pairs}):
         raise ContractError("score-scope", "Utility override contains an unknown candidate")
     if isinstance(unmatched, dict):
         if unmatched.keys() - ports.keys():
@@ -381,8 +381,12 @@ def _utility_inputs(pairs, ports, scores, unmatched):
     else:
         penalty = micro_utility(unmatched)
         penalties = dict.fromkeys(ports, penalty)
-    for row in pairs:
-        row["utility_micro"] = micro_utility(scores.get(row["id"], _default_utility(row)))
+    if prepared_defaults is not None and not scores:
+        for row, utility in zip(pairs, prepared_defaults):
+            row["utility_micro"] = utility
+    else:
+        for row in pairs:
+            row["utility_micro"] = micro_utility(scores[row["id"]] if row["id"] in scores else _default_utility(row))
     return penalties
 
 
@@ -432,6 +436,7 @@ class PreparedReconstruction:
         self._static = {key: value for key, value in bundle.items() if key not in _DYNAMIC_FIELDS}
         self._local_edges = tuple(edge for edge in bundle["edges"] if edge["scope"] == "local")
         self._pairs = pairs
+        self._default_utilities = tuple(micro_utility(_default_utility(row)) for row in pairs)
 
 
 def prepare_owned_reconstruction(bundle: dict) -> PreparedReconstruction:
@@ -493,7 +498,8 @@ def _reconstruct(
     result["schema_version"] = VERSION if minimum is None else EVIDENCE_GRAPH_FLOOR_VERSION
     result["edges"] = [row for row in result["edges"] if row["scope"] == "local"]
     ports = {row["id"]: row for row in result["connectors"]}
-    penalties = _utility_inputs(pairs, ports, scores, unmatched)
+    penalties = _utility_inputs(pairs, ports, scores, unmatched,
+                                prepared._default_utilities if prepared is not None else None)
     admitted = []
     for row in pairs:
         if row["eligible"]:

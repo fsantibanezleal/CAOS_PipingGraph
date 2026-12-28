@@ -69,3 +69,14 @@ def test_prepared_reconstruction_rejects_in_place_source_change():
     graph["connectors"][0]["label"] += " changed"
     with pytest.raises(ContractError, match="unchanged source"):
         reconstruct_prepared_owned(graph, prepared)
+
+
+def test_prepared_default_utilities_do_not_override_explicit_scores():
+    graph = reconstruct(extract_documents(*two_sheets(3)))
+    prepared = prepare_owned_reconstruction(graph)
+    candidate = graph["candidates"][0]["id"]
+    for scores in ({}, {candidate: 0.0}, {candidate: -0.125}):
+        options = dict(scores=scores, unmatched=0.025, minimum_utility=0)
+        assert reconstruct_prepared_owned(graph, prepared, **options) == reconstruct_owned(graph, **options)
+    with pytest.raises(ContractError, match="unknown candidate"):
+        reconstruct_prepared_owned(graph, prepared, scores={"absent": 1.0})

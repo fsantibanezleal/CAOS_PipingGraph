@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.02.005] - 2026-12-28
+
+### Changed
+
+- Prepare canonical default utility values once per owned source snapshot. Explicit score overrides still take precedence.
+
 ## [0.02.004] - 2026-12-28
 
 ### Changed
