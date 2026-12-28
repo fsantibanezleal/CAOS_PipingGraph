@@ -391,7 +391,32 @@ def reconstruct(
     unmatched: float | dict[str, float] = 0.0, epsilon: float = 0.0, require_reciprocity: bool = True,
     minimum_utility: float | None = None,
 ) -> dict:
-    """Evaluate continuations, optionally filtering assignment support by scored pair utility."""
+    """Evaluate a graph after validating the supplied input and generated output."""
+    return _reconstruct(bundle, method=method, scores=scores, unmatched=unmatched, epsilon=epsilon,
+                        require_reciprocity=require_reciprocity, minimum_utility=minimum_utility, owned=False)
+
+
+def reconstruct_owned(
+    bundle: dict, *, method: str = "selective", scores: dict[str, float] | None = None,
+    unmatched: float | dict[str, float] = 0.0, epsilon: float = 0.0, require_reciprocity: bool = True,
+    minimum_utility: float | None = None,
+) -> dict:
+    """Reconstruct a previously validated, exclusively owned and unchanged graph.
+
+    This skips revalidating the input only. The complete generated output is
+    still validated. Callers must retain exclusive ownership and invalidate
+    this path after any external modification. Use reconstruct for external
+    or mutable untrusted input.
+    """
+    return _reconstruct(bundle, method=method, scores=scores, unmatched=unmatched, epsilon=epsilon,
+                        require_reciprocity=require_reciprocity, minimum_utility=minimum_utility, owned=True)
+
+
+def _reconstruct(
+    bundle: dict, *, method: str = "selective", scores: dict[str, float] | None = None,
+    unmatched: float | dict[str, float] = 0.0, epsilon: float = 0.0, require_reciprocity: bool = True,
+    minimum_utility: float | None = None, owned: bool = False,
+) -> dict:
     if method not in ("greedy", "global", "selective") or not isinstance(require_reciprocity, bool):
         raise ContractError("method", "Expected greedy, global or selective reconstruction")
     eps = micro_utility(epsilon)
@@ -399,7 +424,12 @@ def reconstruct(
         raise ContractError("epsilon", "Ambiguity tolerance must be non-negative")
     minimum = None if minimum_utility is None else micro_utility(minimum_utility)
     similarity_cache = {}
-    result, pairs = _validated_bundle(bundle, similarity_cache=similarity_cache, shallow_result=True)
+    if owned:
+        result = dict(bundle)
+        result["source_verification"] = {"status": "unverified", "verified_digests": []}
+        pairs = _candidate_pairs(result, similarity_cache)
+    else:
+        result, pairs = _validated_bundle(bundle, similarity_cache=similarity_cache, shallow_result=True)
     if result["inference"] is not None and len(pairs) != _cross_sheet_pair_count(result["connectors"]):
         pairs = _candidate_pairs(result, similarity_cache)
     canonical_pair_checks = [
