@@ -65,3 +65,14 @@ Do not use the owned path for imported, externally modified, shared mutable or
 untrusted graphs. After a review or import, obtain a new validated graph
 through the standard API before using the owned path. The caller remains
 responsible for ownership and invalidating access after mutation.
+
+For repeated policies on one source, `prepare_owned_reconstruction` validates
+the initial graph and retains canonical source-derived pair templates.
+`reconstruct_prepared_owned` requires the identical sheet and connector objects
+and clones mutable pair fields before solving. It validates generated schema,
+references, decisions and certificates on every call. The finite UTF-8 JSON
+check is inherited from the validated owned source and bounded generated values,
+so the output avoids a second full serialization solely for that check. The
+caller must preserve exclusive ownership of the entire graph and discard the
+plan after any external mutation. Normal `reconstruct` remains the boundary for
+untrusted input. The plan retains additional memory proportional to pair count.

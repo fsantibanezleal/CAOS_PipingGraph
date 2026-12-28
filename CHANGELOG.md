@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.02.003] - 2026-12-28
+
+### Added
+
+- Prepare validated source-pair templates for repeated owned reconstruction while retaining generated schema and semantic validation.
+
 ## [0.02.002] - 2026-12-28
 
 ### Added

@@ -412,10 +412,51 @@ def reconstruct_owned(
                         require_reciprocity=require_reciprocity, minimum_utility=minimum_utility, owned=True)
 
 
+_PREPARED_TOKEN = object()
+
+
+class PreparedReconstruction:
+    """Canonical pair templates for an exclusively owned, immutable source snapshot.
+
+    Create with prepare_owned_reconstruction. Reuse requires the same untouched
+    sheet and connector objects. Output graphs never share mutable pair fields.
+    """
+
+    def __init__(self, bundle, pairs, *, _token=None):
+        if _token is not _PREPARED_TOKEN:
+            raise TypeError("Use prepare_owned_reconstruction")
+        self._sheets = bundle["sheets"]
+        self._connectors = bundle["connectors"]
+        self._pairs = pairs
+
+
+def prepare_owned_reconstruction(bundle: dict) -> PreparedReconstruction:
+    """Validate once and prepare source-derived pairs for owned policy changes."""
+    _, pairs = _validated_bundle(bundle, shallow_result=True)
+    if len(pairs) != _cross_sheet_pair_count(bundle["connectors"]):
+        pairs = _candidate_pairs(bundle)
+    return PreparedReconstruction(bundle, pairs, _token=_PREPARED_TOKEN)
+
+
+def reconstruct_prepared_owned(
+    bundle: dict, prepared: PreparedReconstruction, *, method: str = "selective",
+    scores: dict[str, float] | None = None, unmatched: float | dict[str, float] = 0.0,
+    epsilon: float = 0.0, require_reciprocity: bool = True, minimum_utility: float | None = None,
+) -> dict:
+    """Recompute and fully validate output using owned source-derived pair templates."""
+    if not isinstance(prepared, PreparedReconstruction) or (
+        bundle.get("sheets") is not prepared._sheets or bundle.get("connectors") is not prepared._connectors
+    ):
+        raise ContractError("prepared-source", "Prepared pairs require the same owned source snapshot")
+    return _reconstruct(bundle, method=method, scores=scores, unmatched=unmatched, epsilon=epsilon,
+                        require_reciprocity=require_reciprocity, minimum_utility=minimum_utility,
+                        owned=True, prepared=prepared)
+
+
 def _reconstruct(
     bundle: dict, *, method: str = "selective", scores: dict[str, float] | None = None,
     unmatched: float | dict[str, float] = 0.0, epsilon: float = 0.0, require_reciprocity: bool = True,
-    minimum_utility: float | None = None, owned: bool = False,
+    minimum_utility: float | None = None, owned: bool = False, prepared=None,
 ) -> dict:
     if method not in ("greedy", "global", "selective") or not isinstance(require_reciprocity, bool):
         raise ContractError("method", "Expected greedy, global or selective reconstruction")
@@ -427,7 +468,8 @@ def _reconstruct(
     if owned:
         result = dict(bundle)
         result["source_verification"] = {"status": "unverified", "verified_digests": []}
-        pairs = _candidate_pairs(result, similarity_cache)
+        pairs = ([_clone_pair(row) for row in prepared._pairs] if prepared is not None
+                 else _candidate_pairs(result, similarity_cache))
     else:
         result, pairs = _validated_bundle(bundle, similarity_cache=similarity_cache, shallow_result=True)
     if result["inference"] is not None and len(pairs) != _cross_sheet_pair_count(result["connectors"]):
@@ -480,7 +522,7 @@ def _reconstruct(
         continuation_edge(row, ports, method) for row in pairs if row["status"] == "proposed"
     )
     result, _ = _validated_bundle(result, similarity_cache=similarity_cache, copy_result=False,
-                                  known_pairs=canonical_pair_checks)
+                                  known_pairs=canonical_pair_checks, generated_from_validated=prepared is not None)
     return result
 
 
