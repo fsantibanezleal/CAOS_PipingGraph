@@ -1,34 +1,42 @@
 [build-system]
-requires = ["setuptools>=80"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "pipinggraph"
-version = "0.1.0"
+version = "0.2.5"
 description = "Source-bound engineering diagram evidence and selective continuation inference"
 readme = "README.md"
 requires-python = ">=3.12"
-license = "Apache-2.0"
+license = "Apache-2.0 AND CC-BY-4.0"
 authors = [{name = "Felipe Santibanez-Leal", email = "fsantibanez@gmail.com"}]
-dependencies = ["networkx==3.7", "jsonschema==4.26.0"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = ["networkx==3.7", "jsonschema-rs==0.66.0"]
 
 [project.optional-dependencies]
 pdf = ["pdfplumber==0.11.11"]
 exchange = ["lxml==6.2.1"]
 science = ["numpy==2.5.5", "scikit-learn==1.9.1", "scipy==1.18.1", "reportlab==5.1.2", "pdfplumber==0.11.11"]
-dev = ["pytest==9.2.0", "build==1.6.1"]
+dev = ["pytest==9.2.0", "build==1.6.1", "jsonschema==4.26.0"]
 
 [project.scripts]
 pipinggraph = "pipinggraph.cli:main"
 
 [project.urls]
 Repository = "https://github.com/fsantibanezleal/CAOS_PipingGraph"
+Documentation = "https://github.com/fsantibanezleal/CAOS_PipingGraph/tree/v0.02.005/docs"
+Issues = "https://github.com/fsantibanezleal/CAOS_PipingGraph/issues"
+Releases = "https://github.com/fsantibanezleal/CAOS_PipingGraph/releases"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-pipinggraph = ["schemas/*.json", "schemas/*.xsd", "schemas/*.md", "schemas/*.xml"]
+pipinggraph = ["schemas/*.json", "schemas/*.xsd", "schemas/*.md", "schemas/*.xml", "schemas/dexpi/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

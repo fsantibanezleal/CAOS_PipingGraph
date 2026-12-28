@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.fasl-work.com/pipinggraph/drawing-manifest/1.0.0",
+  "title": "drawing-manifest",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "case_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "project": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "issue_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "synthetic": {
+      "type": "boolean"
+    },
+    "sheets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/selection"
+      },
+      "maxItems": 16,
+      "minItems": 1
+    }
+  },
+  "required": [
+    "schema_version",
+    "case_id",
+    "project",
+    "issue_id",
+    "synthetic",
+    "sheets"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "selection": {
+      "type": "object",
+      "properties": {
+        "drawing_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "sheet_label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "source_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "source_label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "page_index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15
+        },
+        "revision_sequence": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "drawing_id",
+        "sheet_label",
+        "revision",
+        "source_sha256",
+        "source_label",
+        "page_index"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

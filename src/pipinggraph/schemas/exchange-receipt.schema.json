@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.fasl-work.com/pipinggraph/exchange-receipt/1.0.0",
+  "title": "exchange-receipt",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "profile": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "status": {
+      "enum": [
+        "refused",
+        "candidate",
+        "admitted"
+      ]
+    },
+    "graph_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "issue_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "xml_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "topology_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sidecar_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "checks": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "enum": [
+            "passed",
+            "failed"
+          ]
+        },
+        "review": {
+          "enum": [
+            "passed",
+            "failed"
+          ]
+        },
+        "profile": {
+          "enum": [
+            "passed",
+            "failed"
+          ]
+        },
+        "xsd": {
+          "enum": [
+            "passed",
+            "failed",
+            "not-run"
+          ]
+        },
+        "semantic": {
+          "enum": [
+            "passed",
+            "failed",
+            "not-run"
+          ]
+        },
+        "consumer": {
+          "enum": [
+            "passed",
+            "failed",
+            "not-run"
+          ]
+        }
+      },
+      "required": [
+        "source",
+        "review",
+        "profile",
+        "xsd",
+        "semantic",
+        "consumer"
+      ],
+      "additionalProperties": false
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1024
+      },
+      "maxItems": 10000,
+      "minItems": 0
+    },
+    "losses": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/loss"
+      },
+      "maxItems": 10000,
+      "minItems": 0
+    }
+  },
+  "required": [
+    "schema_version",
+    "profile",
+    "status",
+    "graph_sha256",
+    "issue_sha256",
+    "xml_sha256",
+    "schema_sha256",
+    "topology_sha256",
+    "sidecar_sha256",
+    "checks",
+    "errors",
+    "losses"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "loss": {
+      "type": "object",
+      "properties": {
+        "claim_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "field": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "required": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "claim_id",
+        "field",
+        "reason",
+        "required"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
